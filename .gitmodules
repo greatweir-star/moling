@@ -1,0 +1,3 @@
+[submodule "references/Riddle"]
+	path = references/Riddle
+	url = https://github.com/MaximeRivest/Riddle.git

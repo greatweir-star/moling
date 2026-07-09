@@ -1,0 +1,36 @@
+# Secrets and local config
+.env
+.env.*
+*.env
+oracle.env
+*.key
+*.pem
+*.p12
+*.mobileprovision
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/ios/Flutter/Generated.xcconfig
+app/ios/Flutter/flutter_export_environment.sh
+app/android/local.properties
+
+# Xcode / Android Studio
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+.idea/
+.vscode/
+
+# Test and local artifacts
+coverage/
+*.log
+*.tmp
+.DS_Store
+
+# Generated local media from manual QA
+qa-recordings/
+screenshots/
