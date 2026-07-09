@@ -29,7 +29,15 @@ app/android/local.properties
 coverage/
 *.log
 *.tmp
+.tmp/
 .DS_Store
+
+# Spike build artifacts
+spike/*/.dart_tool/
+spike/*/build/
+spike/*/.packages
+spike/*/.flutter-plugins
+spike/*/.flutter-plugins-dependencies
 
 # Generated local media from manual QA
 qa-recordings/

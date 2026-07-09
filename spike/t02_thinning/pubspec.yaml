@@ -1,0 +1,13 @@
+name: t02_thinning
+description: Riddle script.rs 手写合成管线 Dart 化（M0 T0.2）
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  collection: ^1.18.0
+
+dev_dependencies:
+  test: ^1.25.0
