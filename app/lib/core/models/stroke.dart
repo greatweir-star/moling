@@ -1,5 +1,7 @@
-/// 用户笔迹数据模型。
+/// 用户笔迹数据模型（Stroke v1 schema）。
 library;
+
+import 'package:moling_app/core/models/input_tool.dart';
 
 /// 用户一笔连续轨迹。
 class Stroke {
@@ -13,7 +15,7 @@ class Stroke {
             .toList(),
       );
 
-  /// 轨迹点序列。
+  /// 轨迹点序列（已平滑，按时间序）。
   final List<StrokePoint> points;
 
   /// 序列化到 JSON。
@@ -22,41 +24,53 @@ class Stroke {
       };
 }
 
-/// 单个轨迹采样点。
+/// 单个轨迹采样点（v1 schema）。
 class StrokePoint {
   /// 创建采样点。
   const StrokePoint({
     required this.x,
     required this.y,
     required this.timestampUs,
+    required this.pressure,
     required this.width,
+    required this.tool,
   });
 
   /// 从 JSON 反序列化。
   factory StrokePoint.fromJson(Map<String, dynamic> json) => StrokePoint(
         x: (json['x'] as num).toDouble(),
         y: (json['y'] as num).toDouble(),
-        timestampUs: (json['t'] as num).toInt(),
+        timestampUs: (json['ts'] as num).toInt(),
+        pressure: (json['p'] as num).toDouble(),
         width: (json['w'] as num).toDouble(),
+        tool: InputTool.values.byName(json['tool'] as String),
       );
 
-  /// 相对坐标 x。
+  /// 逻辑坐标 x。
   final double x;
 
-  /// 相对坐标 y。
+  /// 逻辑坐标 y。
   final double y;
 
   /// 时间戳（微秒）。
   final int timestampUs;
 
-  /// 笔触宽度。
+  /// 触控压力（0.0–1.0）。
+  final double pressure;
+
+  /// 计算后的笔触宽度。
   final double width;
+
+  /// 输入工具。
+  final InputTool tool;
 
   /// 序列化到 JSON。
   Map<String, dynamic> toJson() => <String, dynamic>{
         'x': x,
         'y': y,
-        't': timestampUs,
+        'ts': timestampUs,
+        'p': pressure,
         'w': width,
+        'tool': tool.name,
       };
 }
