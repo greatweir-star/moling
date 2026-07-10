@@ -32,6 +32,9 @@ coverage/
 .tmp/
 .DS_Store
 
+# WorkBuddy 智能体本地记忆（不入库）
+.workbuddy/
+
 # Spike build artifacts
 spike/*/.dart_tool/
 spike/*/build/
