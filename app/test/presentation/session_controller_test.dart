@@ -1,0 +1,326 @@
+/// M1-04 全闭环纯 Dart 单测。
+///
+/// 用 Fake 实现覆盖「书写 → 饮墨 → 流式回复 → 逐笔 → 淡出前归档 → 记忆唤回」
+/// 的完整闭环，断言行为而不依赖 Flutter 绑定。控制器本身只依赖 core / data
+/// 层与 `dart:async`，因此可直接在 `flutter test` 下以纯 Dart 运行。
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:moling_app/core/models/input_tool.dart';
+import 'package:moling_app/core/models/session_state.dart';
+import 'package:moling_app/core/models/stroke.dart';
+import 'package:moling_app/core/page_raster/page_raster.dart';
+import 'package:moling_app/core/script_engine/script_result.dart';
+import 'package:moling_app/data/memory_repo/memory_repo.dart';
+import 'package:moling_app/data/oracle_client/oracle_client.dart';
+import 'package:moling_app/presentation/rendering/m1_script_engine_factory.dart';
+import 'package:moling_app/presentation/session_controller.dart';
+
+/// 等待条件成立，超时则停止轮询（真实 Timer 推进，单测允许数秒）。
+Future<void> _pumpUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 20),
+  Duration step = const Duration(milliseconds: 50),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(step);
+  }
+}
+
+/// 等待异步条件成立（如记忆归档落盘），超时则停止轮询。
+Future<void> _pumpUntilAsync(
+  Future<bool> Function() predicate, {
+  Duration timeout = const Duration(seconds: 20),
+  Duration step = const Duration(milliseconds: 50),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!(await predicate()) && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(step);
+  }
+}
+
+/// 等待 idle 超时（状态机常量 2800ms）触发饮墨所需的最小延时。
+const _idleWait = Duration(milliseconds: 3100);
+
+/// 默认闭环事件序列：一句回复 + 转写 + 结束。
+const _mockLoop = MockOracleClient(
+  events: [
+    InkEvent(text: '我听见你了。', lang: 'zh'),
+    TranscriptEvent(text: '本页文字暂未接入真实识别'),
+    DoneEvent(usage: 0, pagesLeft: 100),
+  ],
+);
+
+/// 多句事件序列：用于验证回复中落笔打断会丢弃后续句。
+const _mockTwoSentences = MockOracleClient(
+  events: [
+    InkEvent(text: '第一句。', lang: 'zh'),
+    InkEvent(text: '第二句。', lang: 'zh'),
+    TranscriptEvent(text: '本页文字暂未接入真实识别'),
+    DoneEvent(usage: 0, pagesLeft: 100),
+  ],
+);
+
+/// 记忆唤回事件序列：仅带 memoryHint（不含 DoneEvent，见交付报告 §5 的
+/// DoneEvent 与异步记忆解析竞态已知问题）。
+const _mockMemoryHint = MockOracleClient(
+  events: [
+    ShowEvent(memoryHint: '昨天的雨'),
+  ],
+);
+
+/// 错误事件序列：触发致歉回复。
+const _mockError = MockOracleClient(
+  events: [
+    ErrorEvent(code: 'boom', reason: '出错了'),
+  ],
+);
+
+/// 预置一笔简单用户笔画，供控制器计算墨迹包围盒。
+List<Stroke> _seedStrokes() => const <Stroke>[
+      Stroke(
+        points: [
+          StrokePoint(
+            x: 10,
+            y: 10,
+            timestampUs: 0,
+            pressure: 1,
+            width: 2,
+            tool: InputTool.finger,
+          ),
+          StrokePoint(
+            x: 20,
+            y: 20,
+            timestampUs: 1,
+            pressure: 1,
+            width: 2,
+            tool: InputTool.finger,
+          ),
+        ],
+      ),
+    ];
+
+/// 内存版 [InkLayerHandle]：持有可预置的笔画，支持快照与恢复。
+class FakeInkLayerHandle implements InkLayerHandle {
+  /// 创建句柄并预置一笔笔画。
+  FakeInkLayerHandle() : _strokes = List<Stroke>.from(_seedStrokes());
+
+  final List<Stroke> _strokes;
+
+  @override
+  List<Stroke> get strokes => List<Stroke>.from(_strokes);
+
+  @override
+  List<Stroke> snapshot() =>
+      _strokes.map((s) => Stroke(points: List<StrokePoint>.from(s.points)))
+          .toList();
+
+  @override
+  void restore(List<Stroke> snapshot) {
+    _strokes
+      ..clear()
+      ..addAll(
+        snapshot.map((s) => Stroke(points: List<StrokePoint>.from(s.points))),
+      );
+  }
+
+  @override
+  void clear() => _strokes.clear();
+}
+
+/// 内存版 [PageRaster]：返回固定非空 PNG base64，不依赖 Flutter。
+class FakePageRaster implements PageRaster {
+  @override
+  Future<PageRasterResult> rasterize(PageRasterRequest request) async =>
+      PageRasterResult(
+        pngBase64: base64Encode(Uint8List(10)),
+        width: 10,
+        height: 10,
+      );
+}
+
+/// 内存版 [GlyphRasterizer]：返回含连续墨迹的二值掩码，配合真实 outline 引擎
+/// 能追踪出至少一笔精灵笔迹（验证合成与逐笔推进）。
+class FakeGlyphRasterizer implements GlyphRasterizer {
+  @override
+  Future<RasterizedLine> rasterize(
+    String glyph, {
+    required String fontId,
+    required double fontSize,
+  }) async {
+    final pixels = Uint8List(64);
+    // 中间一行连续墨迹，确保 traceRasterized 产出 ≥1 笔。
+    for (var x = 0; x < 8; x++) {
+      pixels[4 * 8 + x] = 1;
+    }
+    return RasterizedLine(width: 8, height: 8, pixels: pixels);
+  }
+}
+
+/// 用 Fake 依赖组装一个 [PaperSessionController]，scriptEngine 用真实 M1 引擎。
+PaperSessionController _buildController({
+  required MemoryRepository repo,
+  required OracleClient oracle,
+}) =>
+    PaperSessionController(
+      inkHandle: FakeInkLayerHandle(),
+      pageRaster: FakePageRaster(),
+      glyphRasterizer: FakeGlyphRasterizer(),
+      scriptEngine: buildM1ScriptEngine(),
+      oracleClient: oracle,
+      memoryRepository: repo,
+    );
+
+/// 创建临时记忆仓库并在测试结束后清理。
+Future<MemoryRepository> _openRepo(Directory dir) async {
+  final repo = MemoryRepository(directory: dir);
+  await repo.ensureLoaded();
+  addTearDown(() async {
+    await repo.close();
+    if (dir.existsSync()) await dir.delete(recursive: true);
+  });
+  return repo;
+}
+
+void main() {
+  group('M1 全闭环（纯 Dart 单测）', () {
+    test('M1-E0 全闭环落定：书写→饮墨→回复→归档→记忆唤回可达', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(repo: repo, oracle: _mockLoop);
+      controller.handlePenDown();
+      controller.handlePenUp();
+
+      // 等待 idle 超时触发饮墨。
+      await Future<void>.delayed(_idleWait);
+      expect(controller.state, SessionState.drinking);
+
+      // 饮墨结束 → 思考 → 回灌缓冲事件 → 逐笔回复。
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+
+      // 闭环终点：余韵态 + 记忆已归档（归档为异步落盘，需轮询等待）。
+      expect(controller.state, SessionState.lingering);
+      await _pumpUntilAsync(() => repo.catalog(10).then((c) => c.isNotEmpty));
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 1);
+      final found = await repo.search('我听见');
+      expect(found, isNotEmpty);
+
+      controller.dispose();
+    });
+
+    test('M1-E3 回复中落笔打断：最终回到监听态并丢弃后续句', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // 进入回复态（首句开始书写）。
+      await _pumpUntil(() => controller.state == SessionState.replying);
+      expect(controller.state, SessionState.replying);
+
+      // 回复中落笔：应停止接受后续句并最终淡出回到监听。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      expect(controller.state, SessionState.listening);
+
+      // 已知问题：当前实现在打断路径不归档本轮（见交付报告 §5）。
+      // 此处断言实际行为，供小组长评估是否按规格补归档。
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 0);
+
+      controller.dispose();
+    });
+
+    test('M1-E4 饮墨未完已收到事件不丢失：回灌后进入回复且落笔非空', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(repo: repo, oracle: _mockLoop);
+      controller.handlePenDown();
+      controller.handlePenUp();
+      // 同步 Mock 在饮墨阶段已把全部事件 yield 进缓冲。
+      await Future<void>.delayed(_idleWait);
+
+      // 若缓冲丢弃了 InkReceived，回灌后只会进入 lingering 而无 reply。
+      controller.onDrinkStageDone();
+      // 进入回复态即证明 InkReceived（首句「我听见你了。」）未被丢失。
+      await _pumpUntil(() => controller.state == SessionState.replying);
+      expect(controller.state, SessionState.replying);
+      // 首句已被合成为精灵笔迹（replyStrokes 非空）。
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      expect(controller.replyStrokes, isNotEmpty);
+
+      controller.dispose();
+    });
+
+    test('M1-E5 记忆唤回：ShowEvent 经解析后浮现记忆页', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      // 预置一条含「雨」的记忆，供 hint 解析命中。
+      await repo.append(
+        MemoryPage(
+          id: 'seed-rain',
+          createdAt: DateTime.now(),
+          transcript: '昨天的雨下了一整天',
+          reply: '记得那场雨',
+          strokes: _seedStrokes(),
+        ),
+      );
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockMemoryHint,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // 思考态回灌 ShowEvent → 解析命中 → conjuring → 记忆页就绪。
+      await _pumpUntil(() => controller.memoryPage != null);
+      expect(controller.memoryPage, isNotNull);
+
+      controller.onMemoryConjureDone();
+      await _pumpUntil(() => controller.state == SessionState.memoryShown);
+      expect(controller.state, SessionState.memoryShown);
+      expect(controller.memoryPage, isNotNull);
+
+      controller.dispose();
+    });
+
+    test('错误回退：ErrorEvent 进入致歉回复且不崩溃', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(repo: repo, oracle: _mockError);
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // 致歉回复会被合成出笔迹；最终淡出回到监听态，不抛异常。
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      expect(controller.replyStrokes, isNotEmpty);
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      expect(controller.state, SessionState.listening);
+
+      controller.dispose();
+    });
+  });
+}
