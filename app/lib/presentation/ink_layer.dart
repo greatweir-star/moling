@@ -1,0 +1,148 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/widgets.dart';
+import 'package:moling_app/core/ink_engine/ink_engine.dart';
+import 'package:moling_app/core/ink_engine/ink_sample.dart';
+import 'package:moling_app/core/models/stroke.dart';
+import 'package:moling_app/presentation/ink_painter.dart';
+
+/// 书写输入层。
+///
+/// 仅负责把 Flutter 指针事件转换为 [InkSample] 并驱动 [InkEngine]，
+/// 不创建 Oracle / Timer / MemoryRepository，也不重建整页。
+///
+/// 通过 [Listener] 监听指针事件，使用独立的重绘通知触发
+/// [CustomPaint] 局部重绘，避免每次 move 调用 setState。
+class InkLayer extends StatefulWidget {
+  /// 创建书写输入层。
+  ///
+  /// [engine] 可选；若省略则在内部持有一个新的 [InkEngine]。
+  /// [onStrokeEnded] 在一笔完成（被引擎接受）后回调，供上层 Controller
+  /// 得知；本层内部不持有 Controller。
+  const InkLayer({super.key, this.engine, this.onStrokeEnded});
+
+  /// 注入的书写引擎（可空，省略时内部创建）。
+  final InkEngine? engine;
+
+  /// 一笔完成后的回调（引擎接受该笔时触发）。
+  final void Function(Stroke)? onStrokeEnded;
+
+  @override
+  State<InkLayer> createState() => InkLayerState();
+}
+
+/// 独立重绘通知，封装 [ChangeNotifier] 以避免在外部调用受保护方法。
+class _Repaint extends ChangeNotifier {
+  /// 通知监听者需要重绘。
+  void signal() => notifyListeners();
+}
+
+/// [InkLayer] 的状态，向外暴露笔画读取与快照/恢复能力。
+class InkLayerState extends State<InkLayer> {
+  late final InkEngine _engine;
+  late final List<Stroke> _displayStrokes;
+  final _Repaint _repaint = _Repaint();
+
+  @override
+  void initState() {
+    super.initState();
+    _engine = widget.engine ?? InkEngine();
+    _displayStrokes = <Stroke>[];
+  }
+
+  @override
+  void dispose() {
+    _repaint.dispose();
+    super.dispose();
+  }
+
+  /// 被本层持有的书写引擎。
+  InkEngine get engine => _engine;
+
+  /// 当前显示的全部已完成笔画（不可修改）。
+  List<Stroke> get strokes => List.unmodifiable(_displayStrokes);
+
+  /// 返回当前已完成笔画的深拷贝快照。
+  List<Stroke> snapshot() => _displayStrokes
+      .map((s) => Stroke(points: List<StrokePoint>.from(s.points)))
+      .toList();
+
+  /// 用快照覆盖当前显示（供上层取消饮墨时恢复）。
+  void restore(List<Stroke> snapshot) {
+    _displayStrokes
+      ..clear()
+      ..addAll(
+        snapshot.map(
+          (s) => Stroke(points: List<StrokePoint>.from(s.points)),
+        ),
+      );
+    _repaint.signal();
+  }
+
+  /// 清空全部笔画与引擎状态。
+  void clear() {
+    _engine.clear();
+    _displayStrokes.clear();
+    _repaint.signal();
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _engine.beginStroke(_toSample(event));
+    _repaint.signal();
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    _engine.addSample(_toSample(event));
+    _repaint.signal();
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    _commitEnded();
+    _repaint.signal();
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    _commitEnded();
+    _repaint.signal();
+  }
+
+  void _commitEnded() {
+    final before = _engine.finished.length;
+    _engine.endStroke();
+    if (_engine.finished.length > before) {
+      final stroke = _engine.finished.last;
+      _displayStrokes.add(stroke);
+      widget.onStrokeEnded?.call(stroke);
+    }
+  }
+
+  InkSample _toSample(PointerEvent event) {
+    final isStylus = event.kind == PointerDeviceKind.stylus;
+    return InkSample(
+      x: event.localPosition.dx,
+      y: event.localPosition.dy,
+      pressure: isStylus ? event.pressure.clamp(0.0, 1.0) : 1.0,
+      timestampUs: event.timeStamp.inMicroseconds,
+      tool: isStylus ? 'stylus' : 'finger',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: _onPointerUp,
+      onPointerCancel: _onPointerCancel,
+      child: RepaintBoundary(
+        child: CustomPaint(
+          painter: InkPainter(
+            strokes: _displayStrokes,
+            current: _engine.currentRaw,
+            repaint: _repaint,
+          ),
+          size: Size.infinite,
+        ),
+      ),
+    );
+  }
+}
