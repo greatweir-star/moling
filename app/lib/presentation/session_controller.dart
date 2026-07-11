@@ -115,6 +115,15 @@ class PaperSessionController extends SessionNotifier {
   double _replyOpacity = 1;
   int _fadeStart = 0;
 
+  /// 正在进行的合成调用数（用于判断 StreamDone 是否已可安全回灌）。
+  int _inflightSyntheses = 0;
+
+  /// StreamDone 已到达但句子尚未画完，延迟回灌标记。
+  bool _streamDonePending = false;
+
+  /// 是否已触发"当前句写完后停止"（回复中落笔打断）。
+  bool _stopAfterCurrent = false;
+
   MemoryPage? _memoryPage;
   bool _helpVisible = false;
 
@@ -201,8 +210,9 @@ class PaperSessionController extends SessionNotifier {
       case AppendReplySentence(:final text):
         await _enqueueReply(text);
       case FinishReplyAnimation():
-      case StopAfterCurrentSentence():
         break;
+      case StopAfterCurrentSentence():
+        _stopAfterCurrent = true;
       case StartFadeReplyAnimation():
         _startFadeReply();
       case ArchiveTurn(:final transcript, :final reply):
@@ -254,9 +264,23 @@ class PaperSessionController extends SessionNotifier {
   }
 
   void _onOracleEvent(OracleEvent event) {
-    final mapped = _mapOracleEvent(event);
+    _ingest(_mapOracleEvent(event));
+  }
+
+  /// 回灌一个已映射的 Oracle 事件，按状态机当前态决定立即 dispatch 或缓冲。
+  ///
+  /// [StreamDone] 特殊处理：若仍有句子在合成（`_inflightSyntheses > 0`）或
+  /// 正在绘制（`_cursor < _sentenceEnds.length`），则推迟回灌，待全部写完
+  /// 再由写笔定时器发回——否则状态机会在 `_pendingSentences != 0` 时把
+  /// StreamDone 当作 no-op 吞掉，导致回复写完后卡在 replying。
+  void _ingest(SessionEvent mapped) {
     if (_sm.state == SessionState.thinking ||
         _sm.state == SessionState.replying) {
+      if (mapped is StreamDone &&
+          (_inflightSyntheses > 0 || _cursor < _sentenceEnds.length)) {
+        _streamDonePending = true;
+        return;
+      }
       _dispatch(mapped);
     } else {
       _buffered.add(mapped);
@@ -277,11 +301,12 @@ class PaperSessionController extends SessionNotifier {
     final pending = _buffered;
     _buffered = <SessionEvent>[];
     for (final e in pending) {
-      _dispatch(e);
+      _ingest(e);
     }
   }
 
   Future<void> _enqueueReply(String text) async {
+    _inflightSyntheses++;
     final result = await scriptEngine.synthesize(
       text,
       _replyOptions,
@@ -294,6 +319,7 @@ class PaperSessionController extends SessionNotifier {
       _replyDurations.addAll(result.strokes.map((s) => s.durationMs));
       _sentenceEnds.add(_replyStrokes.length);
     }
+    _inflightSyntheses--;
     _ensureWriteTimer();
   }
 
@@ -333,6 +359,15 @@ class PaperSessionController extends SessionNotifier {
       _cursor++;
       _elapsedMs = 0;
       _dispatch(const SentenceWriteDone());
+      // 句子全部画完且合成已收尾：补发此前推迟的 StreamDone，
+      // 让状态机从 replying 转入 lingering（归档 + 余韵计时）。
+      if (_streamDonePending &&
+          _inflightSyntheses == 0 &&
+          _cursor >= _sentenceEnds.length &&
+          !_stopAfterCurrent) {
+        _streamDonePending = false;
+        _dispatch(const StreamDone());
+      }
     }
   }
 
@@ -357,6 +392,9 @@ class PaperSessionController extends SessionNotifier {
   }
 
   void _resetReply() {
+    _inflightSyntheses = 0;
+    _streamDonePending = false;
+    _stopAfterCurrent = false;
     _replyStrokes.clear();
     _replyDurations.clear();
     _sentenceEnds.clear();
