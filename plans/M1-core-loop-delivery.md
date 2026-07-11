@@ -1,6 +1,6 @@
 # M1 核心闭环交付记录
 
-> 状态：已完成（M1-04 测试与报告已交付）  
+> 状态：返工（E03 后续句隔离待补；E05 已修复）
 > 对应任务包：`docs/10-M1核心功能一回合开发任务包.md`  
 > 维护者：开发小组长
 
@@ -54,7 +54,7 @@ dart tools/check_core_imports.dart（在 app/ 下）:
   退出码：0
 
 flutter test（整仓，--concurrency=1 串行，稳定全绿）:
-  00:32 +163: All tests passed!
+  00:40 +165: All tests passed!
   退出码：0
   说明：默认并行并发下既有 test/widget_test.dart("App shows paper screen")
         偶发 flake（隔离/串行均稳定通过），属既有测试问题，本卡未改动该文件。
@@ -82,11 +82,11 @@ package build: 未执行（M1-05 职责，本卡不跑 flutter build）
 |---|---|---|---|---|---|---|---|
 | M1-E01 | 写字→停笔→完整 Mock Loop | 通过（E0） | 待测 | 待测 | `app/test/presentation/session_controller_test.dart` | 书写→饮墨→流式回复→逐笔→归档→记忆落盘 |
 | M1-E02 | 饮墨预告期落笔取消 | 待测 | 待测 | 待测 | — | 既有实现 `drinking`+`PenContact`→`RestorePageSnapshot`，未自动化覆盖 |
-| M1-E03 | 回复中落笔打断 | 通过（有已知问题） | 待测 | 待测 | `session_controller_test.dart` E3 | 回 `listening` 但本轮不归档（见 §6 阻塞项 1） |
+| M1-E03 | 回复中落笔打断 | 返工（归档已补，后续句隔离待验证） | 待测 | 待测 | `session_controller_test.dart` E3 | 当前测试只断言目录数量，未验证第二句不进入归档 `spirit`/淡出层 |
 | M1-E04 | Oracle 事件早到不丢失 | 通过（E4） | 不适用 | 不适用 | `session_controller_test.dart` E4 | 饮墨期缓冲，回灌后进入 `replying` 且首句落笔非空 |
 | M1-E05 | 错误/超时回退 | 通过（错误路径） | 待测 | 待测 | `session_controller_test.dart` 错误回退 | `ErrorEvent`→致歉回复不崩溃；超时路径未专项 |
 | M1-E06 | 保存与重开 | 通过（E0 归档） | 待测 | 待测 | `session_controller_test.dart` E0 | `MemoryRepository.append` 落盘，`catalog==1` |
-| M1-E07 | ShowEvent 唤回旧页 | 通过（有竞态前提） | 待测 | 待测 | `session_controller_test.dart` E5 | 需预置命中记忆；`DoneEvent` 竞态见 §6 阻塞项 2 |
+| M1-E07 | ShowEvent 唤回旧页 | 通过（含 ShowEvent + DoneEvent） | 待测 | 待测 | `session_controller_test.dart` E5 | 需预置命中记忆；真机浮现观感待测 |
 | M1-E08 | 连续 20 次 Loop | 待测 | 待测 | 待测 | — | 建议 M1-05 真机压测 |
 | M1-E09 | 空/单点/超长回复 | 待测 | 不适用 | 不适用 | — | `FakeInkLayerHandle` 预置笔画保证非空 |
 
@@ -94,9 +94,9 @@ package build: 未执行（M1-05 职责，本卡不跑 flutter build）
 
 ### 阻塞项
 
-1. **回复中打断不归档（M1-E3，实现层）**：`replying` 态 `PenContact`→`StopAfterCurrentSentence`，当前句写完后进 `fadingReply`→`listening`，**未触发 `ArchiveTurn`**，本页不保存。建议 M1-03 在打断路径补归档（或明确"打断即丢弃"为预期）。本卡 E3 如实断言 `catalog.length==0` 并标注，未改 `lib/`。
+1. **回复中打断的后续句隔离（M1-E3，P1）**：状态机已补 `ArchiveTurn`，但控制器可能在打断前已合成后续句并追加到 `_replyStrokes`，归档复制整个列表。需按“当前正在绘制的句子”隔离后续句，并补归档 `reply`/`spirit` 与淡出可见性的断言。
 
-2. **`ShowEvent`+`DoneEvent` 竞态（M1-E5，实现层）**：同步 Mock 会在 `thinking` 态（记忆尚未解析完）把 `DoneEvent` 回灌，`StreamDone() when _reply.isEmpty` 将状态翻到 `listening`，随后异步 `MemoryHintResolved` 因状态已非 `thinking` 被丢弃，记忆页无法浮现。真实流式场景 `DoneEvent` 晚于解析不受影响。本卡 E5 用例**省略 `DoneEvent`** 以通过；建议 M1-03 在 `_ingest` 的 `StreamDone` 分支对 `conjuring`/`memory` 相关态做缓冲或延迟判定。
+2. **E05 已关闭**：`_memoryResolvePending` / `_deferredDone` 已挂起同批 `DoneEvent`；命中和未命中两条带 `DoneEvent` 回归均通过。真机浮现观感仍待设备验证。
 
 ### P2 遗留
 
@@ -104,7 +104,6 @@ package build: 未执行（M1-05 职责，本卡不跑 flutter build）
 
 4. **中文走 outline 兜底观感**：M1 阶段 `buildM1ScriptEngine()` 西文/中文缺字均走 `OutlineScriptEngine`，中文非笔顺数据渲染，观感与"手写精灵"预期有差距（ADR P2 关闭前既定）。
 
-5. **打断路径 `_replyStrokes` 仍含后续句笔迹**：E3 中第二句在打断前已合成并追加进 `_replyStrokes`，淡出时仍显示，与"后续句被丢弃"存在细微出入，建议随阻塞项 1 一并处理。
 
 ### 明确不在本轮
 

@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   analyze-and-test:
@@ -14,17 +15,17 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.x
+          flutter-version: 3.44.5
       - run: flutter pub get
         working-directory: app
       - run: flutter analyze
         working-directory: app
       - run: dart tools/check_core_imports.dart
         working-directory: app
-      - run: flutter test
+      - run: flutter test --concurrency=1
         working-directory: app
 
-  build-android:
+  build-android-normal:
     runs-on: ubuntu-latest
     needs: analyze-and-test
     steps:
@@ -32,11 +33,41 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.x
+          flutter-version: 3.44.5
       - run: flutter pub get
         working-directory: app
-      - run: flutter build apk
+      - run: flutter build apk --debug --dart-define=MOLING_SCENARIO=normal
         working-directory: app
+      - name: Rename APK
+        run: |
+          cp app/build/app/outputs/flutter-apk/app-debug.apk \
+            moling-0.1.0+2-normal-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moling-normal-debug-${{ github.sha }}
+          path: moling-0.1.0+2-normal-debug.apk
+
+  build-android-interrupt:
+    runs-on: ubuntu-latest
+    needs: analyze-and-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.5
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter build apk --debug --dart-define=MOLING_SCENARIO=interrupt
+        working-directory: app
+      - name: Rename APK
+        run: |
+          cp app/build/app/outputs/flutter-apk/app-debug.apk \
+            moling-0.1.0+2-interrupt-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moling-interrupt-debug-${{ github.sha }}
+          path: moling-0.1.0+2-interrupt-debug.apk
 
   build-ios:
     runs-on: macos-latest
@@ -46,8 +77,16 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.x
+          flutter-version: 3.44.5
       - run: flutter pub get
         working-directory: app
-      - run: flutter build ios --no-codesign
+      - run: flutter build ios --debug --no-codesign
         working-directory: app
+      - name: Package unsigned .app
+        run: |
+          cd app/build/ios/iphoneos
+          zip -r ../../../../moling-0.1.0+2-ios-unsigned.zip Runner.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moling-ios-unsigned-${{ github.sha }}
+          path: moling-0.1.0+2-ios-unsigned.zip

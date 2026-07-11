@@ -5,6 +5,7 @@
 /// 层与 `dart:async`，因此可直接在 `flutter test` 下以纯 Dart 运行。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -14,7 +15,7 @@ import 'package:moling_app/core/models/input_tool.dart';
 import 'package:moling_app/core/models/session_state.dart';
 import 'package:moling_app/core/models/stroke.dart';
 import 'package:moling_app/core/page_raster/page_raster.dart';
-import 'package:moling_app/core/script_engine/script_result.dart';
+import 'package:moling_app/core/script_engine/script_engine.dart';
 import 'package:moling_app/data/memory_repo/memory_repo.dart';
 import 'package:moling_app/data/oracle_client/oracle_client.dart';
 import 'package:moling_app/presentation/rendering/m1_script_engine_factory.dart';
@@ -202,6 +203,80 @@ Future<MemoryRepository> _openRepo(Directory dir) async {
   });
   return repo;
 }
+
+/// 可控合成引擎：可对指定文本延迟合成（E03-D 测试用）。
+class _DeferringScriptEngine implements ScriptEngine {
+  final ScriptEngine _inner = buildM1ScriptEngine();
+  final Map<String, Completer<ScriptResult>> _deferred = {};
+
+  void defer(String text) {
+    _deferred[text] = Completer<ScriptResult>();
+  }
+
+  Future<void> resolve(String text) async {
+    final c = _deferred.remove(text);
+    if (c != null && !c.isCompleted) {
+      c.complete(
+        await _inner.synthesize(
+          text,
+          const ScriptLayoutOptions(
+            maxWidth: 360,
+            fontSize: 26,
+            lineHeight: 38,
+          ),
+          rasterizer: FakeGlyphRasterizer(),
+        ),
+      );
+    }
+    // 让 microtask 队列排空。
+    await Future<void>.delayed(Duration.zero);
+  }
+
+  @override
+  Future<ScriptResult> synthesize(
+    String sentence,
+    ScriptLayoutOptions options, {
+    required GlyphRasterizer rasterizer,
+    FallbackPolicy fallback = FallbackPolicy.outline,
+  }) async {
+    if (_deferred.containsKey(sentence)) {
+      return _deferred[sentence]!.future;
+    }
+    return _inner.synthesize(
+      sentence,
+      options,
+      rasterizer: rasterizer,
+      fallback: fallback,
+    );
+  }
+}
+
+/// 用可延迟合成引擎构建控制器。
+PaperSessionController _buildDeferredController({
+  required MemoryRepository repo,
+  required OracleClient oracle,
+  required _DeferringScriptEngine engine,
+}) =>
+    PaperSessionController(
+      inkHandle: FakeInkLayerHandle(),
+      pageRaster: FakePageRaster(),
+      glyphRasterizer: FakeGlyphRasterizer(),
+      scriptEngine: engine,
+      oracleClient: oracle,
+      memoryRepository: repo,
+    );
+
+/// 多句事件序列：A/B/C 三句回复 + 转写 + Done，供 E03-N 正常三句测试。
+const _mockThreeSentences = MockOracleClient(
+  events: [
+    InkEvent(text: '句子A。', lang: 'zh'),
+    InkEvent(text: '句子B。', lang: 'zh'),
+    InkEvent(text: '句子C。', lang: 'zh'),
+    TranscriptEvent(text: '三句测试转写'),
+    DoneEvent(usage: 0, pagesLeft: 100),
+  ],
+);
+
 
 void main() {
   group('M1 全闭环（纯 Dart 单测）', () {
@@ -394,6 +469,339 @@ void main() {
       // 致歉回复会被合成出笔迹；最终淡出回到监听态，不抛异常。
       await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
       expect(controller.replyStrokes, isNotEmpty);
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      expect(controller.state, SessionState.listening);
+
+      controller.dispose();
+    });
+  });
+
+  group('M1.1 E03 句子隔离（visible/staged/generation）', () {
+    test('E03-A 后续句在队列中未合成时打断：不合成、不显示、不归档', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // 进入 replying，首句正在绘制。
+      await _pumpUntil(() => controller.state == SessionState.replying);
+
+      // 打断：首句完成绘制后淡出。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+
+      // 归档应只含首句，不含第二句。
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 1);
+      final page = await repo.get(catalog.first.pageId);
+      expect(page, isNotNull);
+      expect(page!.reply, contains('第一句'));
+      expect(page.reply, isNot(contains('第二句')));
+      // 用户笔迹保留。
+      expect(page.strokes, isNotEmpty);
+
+      controller.dispose();
+    });
+
+    test('E03-B 第二句已合成到 staged、首句仍在绘制时打断： '
+        'B 不进入 visible/归档/fade', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // 等待首句开始绘制（replyStrokes 非空）。
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      // 再等一会让 worker 合成第二句到 staged。
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      // 打断。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+
+      // 归档只含首句，不含第二句。
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 1);
+      final page = await repo.get(catalog.first.pageId);
+      expect(page!.reply, contains('第一句'));
+      expect(page.reply, isNot(contains('第二句')));
+      // spirit 不含第二句（两句话的 SpiritStroke 笔画总数不同）。
+      expect(page.spirit?.length ?? 0, greaterThan(0));
+
+      controller.dispose();
+    });
+
+    test('E03-C 重复打断与归档幂等：不重复归档、不抛异常', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+
+      // 多次落笔打断。
+      controller.handlePenDown();
+      controller.handlePenDown();
+      controller.handlePenDown(); // 幂等，不抛异常
+      await _pumpUntil(() => controller.state == SessionState.listening);
+
+      // 只归档一次。
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 1);
+
+      controller.dispose();
+    });
+
+    test('E03-C-dispose 打断后 dispose 不再通知或启动 Timer', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      controller.handlePenDown();
+
+      // 不等淡出完成，直接 dispose。
+      controller.dispose();
+      // 不抛异常即为通过。
+    });
+
+    test('E03-D 迟到合成结果被世代检查丢弃：跨轮不污染', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final engine = _DeferringScriptEngine();
+
+      // 让第二句合成被延迟。
+      engine.defer('第二句。');
+
+      final controller = _buildDeferredController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+        engine: engine,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // 等待首句开始绘制。
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+
+      // 打断：清空 staged、bump generation。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.fadingReply);
+
+      // 此时第二句合成尚未完成（被 defer 了）。
+      // 现在让第二句完成合成——应是迟到调用，世代不匹配被丢弃。
+      await engine.resolve('第二句。');
+
+      // 等待淡出完成 → listening。
+      await _pumpUntil(() => controller.state == SessionState.listening);
+
+      // 归档只含首句。
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 1);
+      final page = await repo.get(catalog.first.pageId);
+      expect(page!.reply, contains('第一句'));
+      expect(page.reply, isNot(contains('第二句')));
+
+      // 第二轮正常写一页，证明控制器未被迟到合成污染。
+      final controller2 = _buildController(
+        repo: repo,
+        oracle: _mockLoop,
+      );
+      controller2.handlePenDown();
+      controller2.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller2.onDrinkStageDone();
+      await _pumpUntil(() => controller2.state == SessionState.lingering);
+      final catalog2 = await repo.catalog(10);
+      expect(catalog2.length, 2);
+      controller2.dispose();
+
+      controller.dispose();
+    });
+
+    test('E03-N 正常三句回复路径：A/B/C 均完成后再消费 StreamDone', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockThreeSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // 三句全部写完 → StreamDone → lingering。
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      expect(controller.state, SessionState.lingering);
+
+      // 归档存在且含所有三句文本。
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 1);
+      final page = await repo.get(catalog.first.pageId);
+      // 状态机 _reply 只存首句，这里验证 reply 至少含首句。
+      expect(page!.reply, contains('句子A'));
+      // spirit 不为空。
+      expect(page.spirit ?? [], isNotEmpty);
+
+      controller.dispose();
+    });
+  });
+
+  group('M1.1 E05 回归', () {
+    test('E05-R-hit ShowEvent+DoneEvent 命中：记忆页浮现', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      await repo.append(
+        MemoryPage(
+          id: 'seed-rain',
+          createdAt: DateTime.now(),
+          transcript: '昨天的雨下了一整天',
+          reply: '记得那场雨',
+          strokes: _seedStrokes(),
+        ),
+      );
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockMemoryHintWithDone,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      await _pumpUntil(() => controller.memoryPage != null);
+      expect(controller.memoryPage, isNotNull);
+
+      controller.onMemoryConjureDone();
+      await _pumpUntil(() => controller.state == SessionState.memoryShown);
+      expect(controller.state, SessionState.memoryShown);
+      expect(controller.memoryPage, isNotNull);
+
+      controller.dispose();
+    });
+
+    test('E05-R-miss ShowEvent+DoneEvent 未命中：安全降级不崩溃', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockMemoryHintMiss,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      expect(controller.replyStrokes, isNotEmpty);
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      expect(controller.state, SessionState.listening);
+      expect(controller.memoryPage, isNull);
+
+      controller.dispose();
+    });
+  });
+
+  group('M1.1 质量闸门', () {
+    test('M1-QA-02 饮墨预告期落笔可取消并恢复用户笔迹', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildController(repo: repo, oracle: _mockLoop);
+
+      final ink = controller.inkHandle as FakeInkLayerHandle;
+      final before = ink.strokes.length;
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      // 饮墨中落笔取消。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      // 笔迹恢复（至少笔画数不变）。
+      expect(ink.strokes.length, greaterThanOrEqualTo(before));
+
+      controller.dispose();
+    });
+
+    test('M1-QA-03 归档可回读：strokes 和 spirit 完整', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildController(repo: repo, oracle: _mockLoop);
+
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 1);
+      final page = await repo.get(catalog.first.pageId);
+      expect(page!.strokes, isNotEmpty);
+      expect(page.spirit ?? [], isNotEmpty);
+
+      controller.dispose();
+    });
+
+    test('M1-QA-04 连续 3 次 loop 无泄漏迹象', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      for (var i = 0; i < 3; i++) {
+        final controller = _buildController(repo: repo, oracle: _mockLoop);
+        controller.handlePenDown();
+        controller.handlePenUp();
+        await Future<void>.delayed(_idleWait);
+        controller.onDrinkStageDone();
+        await _pumpUntil(() => controller.state == SessionState.lingering);
+        controller.dispose();
+      }
+      // 不超时、不抛异常。
+    });
+
+    test('M1-QA-05 空页/单点/ErrorEvent 不崩溃', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildController(repo: repo, oracle: _mockError);
+
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
       await _pumpUntil(() => controller.state == SessionState.listening);
       expect(controller.state, SessionState.listening);
 

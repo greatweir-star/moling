@@ -136,6 +136,22 @@ class PaperSessionController extends SessionNotifier {
   /// 回复合成 worker 是否正在运行，避免重复启动。
   bool _replyWorkerBusy = false;
 
+  /// 本轮回复世代号：每轮新回复递增；合成任务捕获世代号，完成后比对，
+  /// 不匹配则丢弃（防止打断后迟到合成污染下一轮）。
+  int _replyGeneration = 0;
+
+  /// 是否已完成首句合成（首句 → visible，后续句 → staged）。
+  bool _firstSentenceDone = false;
+
+  /// 已合成但尚未开始绘制的后续句笔画（不可见，打断时丢弃）。
+  final List<SpiritStroke> _stagedStrokes = <SpiritStroke>[];
+
+  /// 已合成但尚未开始绘制的后续句笔画时长。
+  final List<int> _stagedDurations = <int>[];
+
+  /// 已合成但尚未开始绘制的后续句边界（相对于 _stagedStrokes）。
+  final List<int> _stagedSentenceEnds = <int>[];
+
   MemoryPage? _memoryPage;
   bool _helpVisible = false;
 
@@ -218,7 +234,9 @@ class PaperSessionController extends SessionNotifier {
         _flushBuffered();
         notifyListeners();
       case StartReplyAnimation(:final text):
-        // 首句立即排到队首并启动合成 worker。
+        // 新回复轮：递增世代号，重置首句标志；迟到合成会被世代检查丢弃。
+        _replyGeneration++;
+        _firstSentenceDone = false;
         _replyQueue.insert(0, text);
         unawaited(_replyWorker());
       case AppendReplySentence(:final text):
@@ -230,7 +248,12 @@ class PaperSessionController extends SessionNotifier {
         break;
       case StopAfterCurrentSentence():
         _stopAfterCurrent = true;
-        _replyQueue.clear(); // 取消尚未开始的后续句
+        _replyQueue.clear();
+        // 清空已合成但尚未开始绘制的后续句；首句不受影响（generation
+        // 只由 _resetReply 和 StartReplyAnimation 管理，跨轮保护）。
+        _stagedStrokes.clear();
+        _stagedDurations.clear();
+        _stagedSentenceEnds.clear();
       case StartFadeReplyAnimation():
         _startFadeReply();
       case ArchiveTurn(:final transcript, :final reply):
@@ -289,15 +312,18 @@ class PaperSessionController extends SessionNotifier {
 
   /// 回灌一个已映射的 Oracle 事件，按状态机当前态决定立即 dispatch 或缓冲。
   ///
-  /// [StreamDone] 特殊处理：若仍有句子在合成（`_inflightSyntheses > 0`）或
-  /// 正在绘制（`_cursor < _sentenceEnds.length`），则推迟回灌，待全部写完
-  /// 再由写笔定时器发回——否则状态机会在 `_pendingSentences != 0` 时把
-  /// StreamDone 当作 no-op 吞掉，导致回复写完后卡在 replying。
+  /// [StreamDone] 特殊处理：若队列/暂存/合成/绘制仍有未完结的句子，
+  /// 则推迟回灌，待全部写完再由写笔定时器发回——否则状态机会在
+  /// `_pendingSentences != 0` 时把 StreamDone 当作 no-op 吞掉，
+  /// 导致回复写完后卡在 replying。
   void _ingest(SessionEvent mapped) {
     if (_sm.state == SessionState.thinking ||
         _sm.state == SessionState.replying) {
       if (mapped is StreamDone &&
-          (_inflightSyntheses > 0 || _cursor < _sentenceEnds.length)) {
+          (_replyQueue.isNotEmpty ||
+              _stagedStrokes.isNotEmpty ||
+              _inflightSyntheses > 0 ||
+              _cursor < _sentenceEnds.length)) {
         _streamDonePending = true;
         return;
       }
@@ -331,34 +357,59 @@ class PaperSessionController extends SessionNotifier {
     }
   }
 
-  /// 合成单句回复并追加到精灵笔迹列表。
-  Future<void> _synthesizeSentence(String text) async {
+  /// 合成单句回复，按首句/后续句分流到 visible 或 staged。
+  ///
+  /// [generation] 为发起合成时的世代号；完成后比对 [_replyGeneration]，
+  /// 不匹配说明回合已结束（打断或 reset），丢弃结果防止跨轮污染。
+  Future<void> _synthesizeSentence(String text, int generation) async {
     _inflightSyntheses++;
     final result = await scriptEngine.synthesize(
       text,
       _replyOptions,
       rasterizer: glyphRasterizer,
     );
-    if (result.strokes.isEmpty) {
-      _sentenceEnds.add(_replyStrokes.length);
-    } else {
-      _replyStrokes.addAll(result.strokes);
-      _replyDurations.addAll(result.strokes.map((s) => s.durationMs));
-      _sentenceEnds.add(_replyStrokes.length);
+    // 跨轮保护：世代不匹配说明本轮已结束，丢弃迟到结果。
+    if (generation != _replyGeneration) {
+      _inflightSyntheses--;
+      return;
     }
-    _inflightSyntheses--;
-    _ensureWriteTimer();
+    if (!_firstSentenceDone) {
+      // 首句：追加到可见笔画层（正在逐笔绘制）。
+      if (result.strokes.isEmpty) {
+        _sentenceEnds.add(_replyStrokes.length);
+      } else {
+        _replyStrokes.addAll(result.strokes);
+        _replyDurations.addAll(result.strokes.map((s) => s.durationMs));
+        _sentenceEnds.add(_replyStrokes.length);
+      }
+      _firstSentenceDone = true;
+      _inflightSyntheses--;
+      _ensureWriteTimer();
+    } else {
+      // 后续句：追加到暂存区（不可见，打断时丢弃）。
+      if (result.strokes.isEmpty) {
+        _stagedSentenceEnds.add(_stagedStrokes.length);
+      } else {
+        _stagedStrokes.addAll(result.strokes);
+        _stagedDurations.addAll(result.strokes.map((s) => s.durationMs));
+        _stagedSentenceEnds.add(_stagedStrokes.length);
+      }
+      _inflightSyntheses--;
+    }
   }
 
-  /// 逐句合成 worker：从队列取句子依次合成；打断后队列被清空，
-  /// 当前句合成完成后即停止，未开始的后续句不会显示或落盘。
+  /// 逐句合成 worker：从队列取句子依次合成。
+  ///
+  /// 每个句子捕获当前世代号；打断后队列和 staged 被清空，worker 退出。
+  /// 当前句绘制完成时，若 staged 非空且未打断，合并首条 staged → visible。
   Future<void> _replyWorker() async {
     if (_replyWorkerBusy) return;
     _replyWorkerBusy = true;
     try {
       while (_replyQueue.isNotEmpty && !_stopAfterCurrent) {
         final text = _replyQueue.removeAt(0);
-        await _synthesizeSentence(text);
+        final gen = _replyGeneration;
+        await _synthesizeSentence(text, gen);
       }
     } finally {
       _replyWorkerBusy = false;
@@ -401,15 +452,39 @@ class PaperSessionController extends SessionNotifier {
       _cursor++;
       _elapsedMs = 0;
       _dispatch(const SentenceWriteDone());
-      // 句子全部画完且合成已收尾：补发此前推迟的 StreamDone，
-      // 让状态机从 replying 转入 lingering（归档 + 余韵计时）。
+
+      // 当前句画完，若未打断且有暂存的后续句，合并首句到可见层。
+      if (!_stopAfterCurrent && _stagedStrokes.isNotEmpty) {
+        _mergeFirstStagedToVisible();
+      }
+
+      // 全部句子画完、无暂存、无在途合成 → 补发挂起的 StreamDone。
       if (_streamDonePending &&
           _inflightSyntheses == 0 &&
           _cursor >= _sentenceEnds.length &&
+          _stagedStrokes.isEmpty &&
           !_stopAfterCurrent) {
         _streamDonePending = false;
         _dispatch(const StreamDone());
       }
+    }
+  }
+
+  /// 将 staged 中首条句子合并到可见笔画列表。
+  ///
+  /// 合并后更新 [_sentenceEnds] 边界，后续 staged 边界重算。
+  void _mergeFirstStagedToVisible() {
+    if (_stagedStrokes.isEmpty) return;
+    final consumed = _stagedSentenceEnds.first;
+    _replyStrokes.addAll(_stagedStrokes.sublist(0, consumed));
+    _replyDurations.addAll(_stagedDurations.sublist(0, consumed));
+    _sentenceEnds.add(_replyStrokes.length);
+
+    _stagedStrokes.removeRange(0, consumed);
+    _stagedDurations.removeRange(0, consumed);
+    _stagedSentenceEnds.removeAt(0);
+    for (var i = 0; i < _stagedSentenceEnds.length; i++) {
+      _stagedSentenceEnds[i] -= consumed;
     }
   }
 
@@ -439,11 +514,16 @@ class PaperSessionController extends SessionNotifier {
     _stopAfterCurrent = false;
     _memoryResolvePending = false;
     _deferredDone = false;
+    _firstSentenceDone = false;
     _replyQueue.clear();
     _replyWorkerBusy = false;
+    _replyGeneration++; // 使任何在途的迟到合成失效
     _replyStrokes.clear();
     _replyDurations.clear();
     _sentenceEnds.clear();
+    _stagedStrokes.clear();
+    _stagedDurations.clear();
+    _stagedSentenceEnds.clear();
     _cursor = 0;
     _elapsedMs = 0;
     _replyProgress = 0;
@@ -458,6 +538,8 @@ class PaperSessionController extends SessionNotifier {
   void _notifyOpacity() => onReplyOpacity?.call(_replyOpacity);
 
   Future<void> _executeArchiveTurn(String transcript, String reply) async {
+    // 入口处深拷贝可见笔画快照（staged 在打断时已清空，快照不可变）。
+    final spiritSnapshot = List<SpiritStroke>.from(_replyStrokes);
     try {
       await memoryRepository.append(
         MemoryPage(
@@ -466,7 +548,7 @@ class PaperSessionController extends SessionNotifier {
           transcript: transcript,
           reply: reply,
           strokes: inkHandle.snapshot(),
-          spirit: List<SpiritStroke>.from(_replyStrokes),
+          spirit: spiritSnapshot,
         ),
       );
     } on Object {
@@ -554,6 +636,7 @@ class PaperSessionController extends SessionNotifier {
     _writeTimer?.cancel();
     _fadeTimer?.cancel();
     _replyQueue.clear();
+    _stagedStrokes.clear();
     _listeners.clear();
     onReplyProgress = null;
     onReplyOpacity = null;

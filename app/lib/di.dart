@@ -20,15 +20,47 @@ final glyphRasterizerProvider = Provider<GlyphRasterizer>(
   (ref) => const FlutterGlyphRasterizer(),
 );
 
-/// Oracle 客户端（P1 用 mock，默认事件序列见文档 §7）。
+/// MOLING_SCENARIO 编译参数（默认 normal：一句回复 + 转写 + Done）。
+///
+/// 通过 `--dart-define=MOLING_SCENARIO=<name>` 选择：
+/// - normal（默认）：一句基础闭环
+/// - interrupt：A/B/C 三句供人工验证 E03 打断
+/// - memory：首轮归档 + 后续 ShowEvent + DoneEvent 验证记忆唤回
+/// - error：ErrorEvent 验证错误回退
+const _scenario = String.fromEnvironment('MOLING_SCENARIO');
+
+/// Oracle 客户端（P1 用 mock，场景由 MOLING_SCENARIO 编译参数选择）。
 final oracleClientProvider = Provider<OracleClient>(
-  (ref) => const MockOracleClient(
-    events: [
-      InkEvent(text: '我听见你了。', lang: 'zh'),
-      TranscriptEvent(text: '本页文字暂未接入真实识别'),
-      DoneEvent(usage: 0, pagesLeft: 100),
-    ],
-  ),
+  (ref) => switch (_scenario) {
+    'interrupt' => const MockOracleClient(
+      events: [
+        InkEvent(text: '句子A。', lang: 'zh'),
+        InkEvent(text: '句子B。', lang: 'zh'),
+        InkEvent(text: '句子C。', lang: 'zh'),
+        TranscriptEvent(text: '多句测试转写'),
+        DoneEvent(usage: 0, pagesLeft: 100),
+      ],
+    ),
+    'memory' => const MockOracleClient(
+      events: [
+        InkEvent(text: '昨天的雨下了一整天', lang: 'zh'),
+        TranscriptEvent(text: '昨天的雨下了一整天'),
+        DoneEvent(usage: 0, pagesLeft: 100),
+      ],
+    ),
+    'error' => const MockOracleClient(
+      events: [
+        ErrorEvent(code: '500', reason: '服务暂不可用'),
+      ],
+    ),
+    _ => const MockOracleClient(
+      events: [
+        InkEvent(text: '我听见你了。', lang: 'zh'),
+        TranscriptEvent(text: '本页文字暂未接入真实识别'),
+        DoneEvent(usage: 0, pagesLeft: 100),
+      ],
+    ),
+  },
 );
 
 /// 手写合成引擎（M1：西文 / 中文缺字走 outline 兜底）。
