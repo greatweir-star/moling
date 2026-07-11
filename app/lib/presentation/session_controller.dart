@@ -1,0 +1,463 @@
+/// 会话编排控制器与书写输入层抽象。
+///
+/// [PaperSessionController] 持有状态机产出的全部 [Cmd] 并逐个执行，把异步
+/// 结果以对应 [SessionEvent] 回灌状态机，串起 The Loop 的完整闭环。
+///
+/// 本文件只依赖 core / data 层与 `dart:async`，并以纯 Dart 可测试等价物
+/// [SessionNotifier] 替代 Flutter 的 ChangeNotifier，便于在无 Flutter 绑定
+/// 下用假实现单测；动画与绘制放到页面层。
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:moling_app/core/models/session_state.dart';
+import 'package:moling_app/core/models/stroke.dart';
+import 'package:moling_app/core/page_raster/page_raster.dart';
+import 'package:moling_app/core/script_engine/script_engine.dart';
+import 'package:moling_app/core/state_machine/ink_bounds.dart';
+import 'package:moling_app/core/state_machine/session_state_machine.dart';
+import 'package:moling_app/data/memory_repo/memory_repo.dart';
+import 'package:moling_app/data/oracle_client/oracle_client.dart';
+
+/// 书写输入层抽象，供控制器读取 / 快照 / 恢复用户墨迹，不依赖 Flutter。
+abstract class InkLayerHandle {
+  /// 当前显示的全部已完成笔画（不可修改）。
+  List<Stroke> get strokes;
+
+  /// 返回当前已完成笔画的深拷贝快照。
+  List<Stroke> snapshot();
+
+  /// 用快照覆盖当前显示（取消饮墨时恢复）。
+  void restore(List<Stroke> snapshot);
+
+  /// 清空全部笔画。
+  void clear();
+}
+
+/// 轻量可监听对象，等效 Flutter 的 ChangeNotifier 的
+/// `addListener` / `removeListener` / `notifyListeners`，但不引入
+/// `package:flutter`，便于纯 Dart 单测。
+class SessionNotifier {
+  final List<void Function()> _listeners = <void Function()>[];
+
+  /// 注册状态变化监听者。
+  void addListener(void Function() listener) => _listeners.add(listener);
+
+  /// 注销状态变化监听者。
+  void removeListener(void Function() listener) => _listeners.remove(listener);
+
+  /// 通知全部监听者。
+  void notifyListeners() {
+    for (final listener in List<void Function()>.of(_listeners)) {
+      listener();
+    }
+  }
+}
+
+/// 会话编排控制器：执行状态机命令、驱动逐笔回复与 Oracle 流缓冲。
+class PaperSessionController extends SessionNotifier {
+  /// 创建控制器，注入全部依赖以便单测。
+  PaperSessionController({
+    required this.inkHandle,
+    required this.pageRaster,
+    required this.glyphRasterizer,
+    required this.scriptEngine,
+    required this.oracleClient,
+    required this.memoryRepository,
+  }) : _sm = SessionStateMachine();
+
+  /// 书写输入层句柄，用于读取 / 快照 / 恢复用户墨迹。
+  final InkLayerHandle inkHandle;
+
+  /// 页面栅格化器，将用户笔画渲染为上传给 Oracle 的 PNG。
+  final PageRaster pageRaster;
+
+  /// 字形栅格化器，供手写合成引擎细化西文字形。
+  final GlyphRasterizer glyphRasterizer;
+
+  /// 手写合成引擎，将回复句子合成为 [SpiritStroke] 序列。
+  final ScriptEngine scriptEngine;
+
+  /// Oracle 客户端，提交页面 PNG 并流式返回事件。
+  final OracleClient oracleClient;
+
+  /// 本地记忆仓库，负责归档与检索历史页。
+  final MemoryRepository memoryRepository;
+
+  final ScriptLayoutOptions _replyOptions = _defaultReplyOptions;
+  final SessionStateMachine _sm;
+
+  static const ScriptLayoutOptions _defaultReplyOptions = ScriptLayoutOptions(
+    maxWidth: 360,
+    fontSize: 26,
+    lineHeight: 38,
+  );
+
+  static const Duration _tick = Duration(milliseconds: 16);
+  static const int _tickMs = 16;
+  static const int _fadeDurationMs = 600;
+
+  Timer? _idleTimer;
+  StreamSubscription<OracleEvent>? _oracleSub;
+  Timer? _writeTimer;
+  Timer? _fadeTimer;
+  List<SessionEvent> _buffered = <SessionEvent>[];
+
+  List<Stroke>? _snapshot;
+
+  final List<SpiritStroke> _replyStrokes = <SpiritStroke>[];
+  final List<int> _replyDurations = <int>[];
+  final List<int> _sentenceEnds = <int>[];
+  int _cursor = 0;
+  int _elapsedMs = 0;
+  double _replyProgress = 0;
+  double _replyOpacity = 1;
+  int _fadeStart = 0;
+
+  MemoryPage? _memoryPage;
+  bool _helpVisible = false;
+
+  /// 回复书写进度回调（0..已写笔画数，含小数）。
+  void Function(double)? onReplyProgress;
+
+  /// 回复淡出透明度回调（1 不透明 → 0 全隐）。
+  void Function(double)? onReplyOpacity;
+
+  /// 当前状态机状态。
+  SessionState get state => _sm.state;
+
+  /// 当前已合成的精灵回复笔画（同一列表实例，逐句追加）。
+  List<SpiritStroke> get replyStrokes => _replyStrokes;
+
+  /// 回复书写进度（0..已写笔画数，含小数）。
+  double get replyProgress => _replyProgress;
+
+  /// 回复整体透明度（淡出时下降）。
+  double get replyOpacity => _replyOpacity;
+
+  /// 正在浮现展示的记忆页（无则为 null）。
+  MemoryPage? get memoryPage => _memoryPage;
+
+  /// 是否处于帮助提示态。
+  bool get helpVisible => _helpVisible;
+
+  /// 命令循环：发事件给状态机，逐个执行产出的命令。
+  List<Cmd> _dispatch(SessionEvent e) {
+    final cmds = _sm.send(e);
+    for (final c in cmds) {
+      unawaited(_execute(c));
+    }
+    return cmds;
+  }
+
+  /// 用户落笔：以当前墨迹包围盒发 [PenContact]。
+  void handlePenDown() {
+    final bounds = _boundsOf(inkHandle.strokes);
+    _dispatch(PenContact(inkBounds: bounds));
+  }
+
+  /// 用户抬笔：发 [PenLift]。
+  void handlePenUp() => _dispatch(const PenLift());
+
+  /// 用户点击帮助：发 [HelpTap]（帮助态 ↔ 监听态切换）。
+  void handleHelpTap() => _dispatch(const HelpTap());
+
+  /// 饮墨动画结束：发 [DrinkStageDone] 并回灌缓冲的 Oracle 事件。
+  void onDrinkStageDone() {
+    _dispatch(const DrinkStageDone());
+    _flushBuffered();
+  }
+
+  /// 回复淡出结束：发 [ReplyFadeDone]。
+  void onReplyFadeDone() => _dispatch(const ReplyFadeDone());
+
+  /// 记忆唤回动画结束：发 [MemoryConjureDone]。
+  void onMemoryConjureDone() => _dispatch(const MemoryConjureDone());
+
+  /// 记忆页被关闭：发 [MemoryDismissed]。
+  void onMemoryDismissed() => _dispatch(const MemoryDismissed());
+
+  /// 执行单个状态机命令。
+  Future<void> _execute(Cmd cmd) async {
+    switch (cmd) {
+      case StartIdleTimer(:final duration):
+        _startIdleTimer(duration);
+      case CancelIdleTimer():
+        _cancelIdleTimer();
+      case RasterPage():
+        await _executeRasterPage();
+      case AskOracle(:final pngBase64):
+        _executeAskOracle(pngBase64);
+      case StartDrinkAnimation():
+        notifyListeners();
+      case CancelDrinkAnimation():
+        notifyListeners();
+      case StartThinkAnimation():
+        _flushBuffered();
+        notifyListeners();
+      case StartReplyAnimation(:final text):
+        await _enqueueReply(text);
+      case AppendReplySentence(:final text):
+        await _enqueueReply(text);
+      case FinishReplyAnimation():
+      case StopAfterCurrentSentence():
+        break;
+      case StartFadeReplyAnimation():
+        _startFadeReply();
+      case ArchiveTurn(:final transcript, :final reply):
+        await _executeArchiveTurn(transcript, reply);
+      case ResolveMemoryHint(:final hint):
+        await _executeResolveHint(hint);
+      case ShowMemoryPage(:final pageId):
+        await _executeShowMemoryPage(pageId);
+      case HideMemoryPage():
+        _memoryPage = null;
+        notifyListeners();
+      case ShowHelpPanel():
+        _helpVisible = true;
+        notifyListeners();
+      case HideHelpPanel():
+        _helpVisible = false;
+        notifyListeners();
+      case EmitExcuse(:final reason):
+        await _enqueueReply(reason);
+      case SavePageSnapshot():
+        _snapshot = inkHandle.snapshot();
+      case RestorePageSnapshot():
+        if (_snapshot != null) inkHandle.restore(_snapshot!);
+    }
+  }
+
+  Future<void> _executeRasterPage() async {
+    final strokes = inkHandle.strokes;
+    try {
+      final result = await pageRaster.rasterize(
+        PageRasterRequest(strokes: strokes),
+      );
+      _dispatch(PageRasterReady(result.pngBase64));
+    } on Object {
+      _dispatch(const StreamError('empty page'));
+    }
+  }
+
+  void _executeAskOracle(String pngBase64) {
+    _oracleSub?.cancel();
+    _oracleSub = oracleClient
+        .commit(
+          pngBase64: pngBase64,
+          recentPages: const [],
+          catalog: const [],
+          locale: 'zh',
+        )
+        .listen(_onOracleEvent);
+  }
+
+  void _onOracleEvent(OracleEvent event) {
+    final mapped = _mapOracleEvent(event);
+    if (_sm.state == SessionState.thinking ||
+        _sm.state == SessionState.replying) {
+      _dispatch(mapped);
+    } else {
+      _buffered.add(mapped);
+    }
+  }
+
+  SessionEvent _mapOracleEvent(OracleEvent e) => switch (e) {
+        InkEvent(:final text, :final lang) =>
+          InkReceived(text, lang: lang),
+        TranscriptEvent(:final text) => TranscriptReceived(text),
+        ShowEvent(:final memoryHint) => MemoryHintReceived(memoryHint),
+        DoneEvent() => const StreamDone(),
+        ErrorEvent(:final reason) => StreamError(reason),
+      };
+
+  void _flushBuffered() {
+    if (_buffered.isEmpty) return;
+    final pending = _buffered;
+    _buffered = <SessionEvent>[];
+    for (final e in pending) {
+      _dispatch(e);
+    }
+  }
+
+  Future<void> _enqueueReply(String text) async {
+    final result = await scriptEngine.synthesize(
+      text,
+      _replyOptions,
+      rasterizer: glyphRasterizer,
+    );
+    if (result.strokes.isEmpty) {
+      _sentenceEnds.add(_replyStrokes.length);
+    } else {
+      _replyStrokes.addAll(result.strokes);
+      _replyDurations.addAll(result.strokes.map((s) => s.durationMs));
+      _sentenceEnds.add(_replyStrokes.length);
+    }
+    _ensureWriteTimer();
+  }
+
+  void _ensureWriteTimer() {
+    if (_writeTimer != null) return;
+    _elapsedMs = 0;
+    _writeTimer = Timer.periodic(_tick, _onWriteTick);
+  }
+
+  void _stopWriteTimer() {
+    _writeTimer?.cancel();
+    _writeTimer = null;
+  }
+
+  void _onWriteTick(Timer _) {
+    if (_cursor >= _sentenceEnds.length) {
+      _stopWriteTimer();
+      return;
+    }
+    _elapsedMs += _tickMs;
+    final endIdx = _sentenceEnds[_cursor];
+    final startIdx = _cursor == 0 ? 0 : _sentenceEnds[_cursor - 1];
+    var prog = startIdx.toDouble();
+    var t = 0;
+    for (var i = startIdx; i < endIdx; i++) {
+      final d = _replyDurations[i];
+      if (d <= 0 || _elapsedMs <= t + d) {
+        prog += d <= 0 ? 1.0 : (_elapsedMs - t) / d;
+        break;
+      }
+      t += d;
+      prog += 1;
+    }
+    _replyProgress = prog;
+    _notifyProgress();
+    if (prog >= endIdx) {
+      _cursor++;
+      _elapsedMs = 0;
+      _dispatch(const SentenceWriteDone());
+    }
+  }
+
+  void _startFadeReply() {
+    _stopWriteTimer();
+    _fadeStart = 0;
+    _fadeTimer?.cancel();
+    _fadeTimer = Timer.periodic(_tick, _onFadeTick);
+  }
+
+  void _onFadeTick(Timer _) {
+    _fadeStart += _tickMs;
+    final frac = (_fadeStart / _fadeDurationMs).clamp(0.0, 1.0);
+    _replyOpacity = 1 - frac;
+    _notifyOpacity();
+    if (frac >= 1) {
+      _fadeTimer?.cancel();
+      _fadeTimer = null;
+      _resetReply();
+      _dispatch(const ReplyFadeDone());
+    }
+  }
+
+  void _resetReply() {
+    _replyStrokes.clear();
+    _replyDurations.clear();
+    _sentenceEnds.clear();
+    _cursor = 0;
+    _elapsedMs = 0;
+    _replyProgress = 0;
+    _replyOpacity = 1;
+    _notifyProgress();
+    _notifyOpacity();
+    notifyListeners();
+  }
+
+  void _notifyProgress() => onReplyProgress?.call(_replyProgress);
+
+  void _notifyOpacity() => onReplyOpacity?.call(_replyOpacity);
+
+  Future<void> _executeArchiveTurn(String transcript, String reply) async {
+    try {
+      await memoryRepository.append(
+        MemoryPage(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          createdAt: DateTime.now(),
+          transcript: transcript,
+          reply: reply,
+          strokes: inkHandle.snapshot(),
+          spirit: List<SpiritStroke>.from(_replyStrokes),
+        ),
+      );
+    } on Object {
+      unawaited(_execute(const EmitExcuse('没能保存这一页')));
+    }
+  }
+
+  Future<void> _executeResolveHint(String hint) async {
+    try {
+      final pages = await memoryRepository.search(hint);
+      if (pages.isNotEmpty) {
+        _dispatch(MemoryHintResolved(pages.first.id));
+      } else {
+        unawaited(_execute(const EmitExcuse('暂时没有找到相关的记忆')));
+      }
+    } on Object {
+      unawaited(_execute(const EmitExcuse('暂时没有找到相关的记忆')));
+    }
+  }
+
+  Future<void> _executeShowMemoryPage(String pageId) async {
+    try {
+      final page = await memoryRepository.get(pageId);
+      if (page != null) {
+        _memoryPage = page;
+        notifyListeners();
+      } else {
+        _dispatch(const MemoryDismissed());
+      }
+    } on Object {
+      _dispatch(const MemoryDismissed());
+    }
+  }
+
+  void _startIdleTimer(Duration duration) {
+    _cancelIdleTimer();
+    _idleTimer = Timer(duration, () {
+      _idleTimer = null;
+      final bounds = _boundsOf(inkHandle.strokes);
+      _dispatch(
+        IdleTimeout(inkBounds: bounds ?? InkBounds.zero),
+      );
+    });
+  }
+
+  void _cancelIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+  }
+
+  InkBounds? _boundsOf(List<Stroke> strokes) {
+    if (strokes.isEmpty) return null;
+    var left = double.infinity;
+    var top = double.infinity;
+    var right = double.negativeInfinity;
+    var bottom = double.negativeInfinity;
+    for (final s in strokes) {
+      for (final p in s.points) {
+        left = math.min(left, p.x);
+        top = math.min(top, p.y);
+        right = math.max(right, p.x);
+        bottom = math.max(bottom, p.y);
+      }
+    }
+    return InkBounds(left: left, top: top, right: right, bottom: bottom);
+  }
+
+  /// 释放全部定时器与流订阅。
+  void dispose() {
+    _idleTimer?.cancel();
+    _oracleSub?.cancel();
+    _writeTimer?.cancel();
+    _fadeTimer?.cancel();
+    _listeners.clear();
+    onReplyProgress = null;
+    onReplyOpacity = null;
+  }
+}
