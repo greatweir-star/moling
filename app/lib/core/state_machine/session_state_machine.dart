@@ -472,6 +472,9 @@ class SessionStateMachine {
       case (SessionState.replying, SentenceWriteDone()) when _stopAfterCurrent:
         _pendingSentences--;
         _state = SessionState.fadingReply;
+        // E03：回复中落笔打断，当前句写完后必须归档本页，避免数据丢失；
+        // 后续尚未开始的句子已由控制器取消，不会进入归档或淡出层。
+        cmds.add(ArchiveTurn(_transcript, _reply));
         cmds.add(StartFadeReplyAnimation(_lastInkBounds));
       case (SessionState.replying, SentenceWriteDone()):
         _pendingSentences--;

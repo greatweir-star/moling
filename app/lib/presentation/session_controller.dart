@@ -124,6 +124,18 @@ class PaperSessionController extends SessionNotifier {
   /// 是否已触发"当前句写完后停止"（回复中落笔打断）。
   bool _stopAfterCurrent = false;
 
+  /// 记忆 hint 解析进行中标记（E05：解析未完成时 DoneEvent 必须挂起）。
+  bool _memoryResolvePending = false;
+
+  /// 记忆解析期间到达的 DoneEvent 被挂起，待解析完成后再消费。
+  bool _deferredDone = false;
+
+  /// 待合成回复句子队列（逐句合成，打断时清空未开始句）。
+  final List<String> _replyQueue = <String>[];
+
+  /// 回复合成 worker 是否正在运行，避免重复启动。
+  bool _replyWorkerBusy = false;
+
   MemoryPage? _memoryPage;
   bool _helpVisible = false;
 
@@ -206,19 +218,25 @@ class PaperSessionController extends SessionNotifier {
         _flushBuffered();
         notifyListeners();
       case StartReplyAnimation(:final text):
-        await _enqueueReply(text);
+        // 首句立即排到队首并启动合成 worker。
+        _replyQueue.insert(0, text);
+        unawaited(_replyWorker());
       case AppendReplySentence(:final text):
-        await _enqueueReply(text);
+        // 打断后不再接受后续句（冗余防御，状态机已忽略后续 InkReceived）。
+        if (_stopAfterCurrent) return;
+        _replyQueue.add(text);
+        unawaited(_replyWorker());
       case FinishReplyAnimation():
         break;
       case StopAfterCurrentSentence():
         _stopAfterCurrent = true;
+        _replyQueue.clear(); // 取消尚未开始的后续句
       case StartFadeReplyAnimation():
         _startFadeReply();
       case ArchiveTurn(:final transcript, :final reply):
         await _executeArchiveTurn(transcript, reply);
       case ResolveMemoryHint(:final hint):
-        await _executeResolveHint(hint);
+        unawaited(_executeResolveHint(hint));
       case ShowMemoryPage(:final pageId):
         await _executeShowMemoryPage(pageId);
       case HideMemoryPage():
@@ -231,7 +249,9 @@ class PaperSessionController extends SessionNotifier {
         _helpVisible = false;
         notifyListeners();
       case EmitExcuse(:final reason):
-        await _enqueueReply(reason);
+        // 致歉/提示同样走逐句合成队列。
+        _replyQueue.add(reason);
+        unawaited(_replyWorker());
       case SavePageSnapshot():
         _snapshot = inkHandle.snapshot();
       case RestorePageSnapshot():
@@ -281,6 +301,12 @@ class PaperSessionController extends SessionNotifier {
         _streamDonePending = true;
         return;
       }
+      // E05：记忆 hint 解析未完成时，DoneEvent 必须挂起，不得提前把会话
+      // 结束到 listening，否则解析命中结果会被静默丢弃、记忆页不浮现。
+      if (mapped is StreamDone && _memoryResolvePending) {
+        _deferredDone = true;
+        return;
+      }
       _dispatch(mapped);
     } else {
       _buffered.add(mapped);
@@ -305,7 +331,8 @@ class PaperSessionController extends SessionNotifier {
     }
   }
 
-  Future<void> _enqueueReply(String text) async {
+  /// 合成单句回复并追加到精灵笔迹列表。
+  Future<void> _synthesizeSentence(String text) async {
     _inflightSyntheses++;
     final result = await scriptEngine.synthesize(
       text,
@@ -321,6 +348,21 @@ class PaperSessionController extends SessionNotifier {
     }
     _inflightSyntheses--;
     _ensureWriteTimer();
+  }
+
+  /// 逐句合成 worker：从队列取句子依次合成；打断后队列被清空，
+  /// 当前句合成完成后即停止，未开始的后续句不会显示或落盘。
+  Future<void> _replyWorker() async {
+    if (_replyWorkerBusy) return;
+    _replyWorkerBusy = true;
+    try {
+      while (_replyQueue.isNotEmpty && !_stopAfterCurrent) {
+        final text = _replyQueue.removeAt(0);
+        await _synthesizeSentence(text);
+      }
+    } finally {
+      _replyWorkerBusy = false;
+    }
   }
 
   void _ensureWriteTimer() {
@@ -395,6 +437,10 @@ class PaperSessionController extends SessionNotifier {
     _inflightSyntheses = 0;
     _streamDonePending = false;
     _stopAfterCurrent = false;
+    _memoryResolvePending = false;
+    _deferredDone = false;
+    _replyQueue.clear();
+    _replyWorkerBusy = false;
     _replyStrokes.clear();
     _replyDurations.clear();
     _sentenceEnds.clear();
@@ -429,6 +475,7 @@ class PaperSessionController extends SessionNotifier {
   }
 
   Future<void> _executeResolveHint(String hint) async {
+    _memoryResolvePending = true;
     try {
       final pages = await memoryRepository.search(hint);
       if (pages.isNotEmpty) {
@@ -438,7 +485,19 @@ class PaperSessionController extends SessionNotifier {
       }
     } on Object {
       unawaited(_execute(const EmitExcuse('暂时没有找到相关的记忆')));
+    } finally {
+      _memoryResolvePending = false;
+      _maybeFlushDeferredDone();
     }
+  }
+
+  /// 记忆解析完成后，若期间有被挂起的 DoneEvent，按当前状态消费它：
+  /// 命中时当前态为 conjuring，StreamDone 为 no-op（记忆页继续展示）；
+  /// 未命中时已转致歉回复，StreamDone 在 replying 且有待写句时同样无副作用。
+  void _maybeFlushDeferredDone() {
+    if (!_deferredDone) return;
+    _deferredDone = false;
+    _dispatch(const StreamDone());
   }
 
   Future<void> _executeShowMemoryPage(String pageId) async {
@@ -494,6 +553,7 @@ class PaperSessionController extends SessionNotifier {
     _oracleSub?.cancel();
     _writeTimer?.cancel();
     _fadeTimer?.cancel();
+    _replyQueue.clear();
     _listeners.clear();
     onReplyProgress = null;
     onReplyOpacity = null;

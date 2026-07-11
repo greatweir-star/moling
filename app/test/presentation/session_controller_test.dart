@@ -74,6 +74,22 @@ const _mockMemoryHint = MockOracleClient(
   ],
 );
 
+/// 记忆唤回事件序列（含 DoneEvent）：验证 E05 同批到达时记忆页不丢失。
+const _mockMemoryHintWithDone = MockOracleClient(
+  events: [
+    ShowEvent(memoryHint: '昨天的雨'),
+    DoneEvent(usage: 0, pagesLeft: 100),
+  ],
+);
+
+/// 记忆唤回未命中事件序列（含 DoneEvent）：验证安全降级不崩溃。
+const _mockMemoryHintMiss = MockOracleClient(
+  events: [
+    ShowEvent(memoryHint: '不存在的记忆xyz'),
+    DoneEvent(usage: 0, pagesLeft: 100),
+  ],
+);
+
 /// 错误事件序列：触发致歉回复。
 const _mockError = MockOracleClient(
   events: [
@@ -238,10 +254,10 @@ void main() {
       await _pumpUntil(() => controller.state == SessionState.listening);
       expect(controller.state, SessionState.listening);
 
-      // 已知问题：当前实现在打断路径不归档本轮（见交付报告 §5）。
-      // 此处断言实际行为，供小组长评估是否按规格补归档。
+      // E03 修复后：打断路径必须归档本页（当前句 + 用户墨迹），
+      // 后续尚未开始的句子已被清空，不在归档中。
       final catalog = await repo.catalog(10);
-      expect(catalog.length, 0);
+      expect(catalog.length, 1);
 
       controller.dispose();
     });
@@ -300,6 +316,67 @@ void main() {
       await _pumpUntil(() => controller.state == SessionState.memoryShown);
       expect(controller.state, SessionState.memoryShown);
       expect(controller.memoryPage, isNotNull);
+
+      controller.dispose();
+    });
+
+    test('M1-E5-Done 记忆唤回含 DoneEvent：记忆页浮现不丢失', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      // 预置一条含「雨」的记忆，供 hint 解析命中。
+      await repo.append(
+        MemoryPage(
+          id: 'seed-rain',
+          createdAt: DateTime.now(),
+          transcript: '昨天的雨下了一整天',
+          reply: '记得那场雨',
+          strokes: _seedStrokes(),
+        ),
+      );
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockMemoryHintWithDone,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // ShowEvent 解析命中 → conjuring → 记忆页就绪；
+      // DoneEvent 被挂起后不应让会话提前回到 listening。
+      await _pumpUntil(() => controller.memoryPage != null);
+      expect(controller.memoryPage, isNotNull);
+
+      controller.onMemoryConjureDone();
+      await _pumpUntil(() => controller.state == SessionState.memoryShown);
+      expect(controller.state, SessionState.memoryShown);
+      expect(controller.memoryPage, isNotNull);
+
+      controller.dispose();
+    });
+
+    test('M1-E5-Done 记忆唤回未命中含 DoneEvent：安全降级不崩溃', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+
+      final controller = _buildController(
+        repo: repo,
+        oracle: _mockMemoryHintMiss,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      // 解析未命中时应发致歉回复；DoneEvent 被挂起后不应导致崩溃。
+      // 最终应回到 listening 且无记忆页。
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      expect(controller.replyStrokes, isNotEmpty);
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      expect(controller.state, SessionState.listening);
+      expect(controller.memoryPage, isNull);
 
       controller.dispose();
     });
