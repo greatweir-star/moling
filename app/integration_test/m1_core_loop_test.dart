@@ -115,10 +115,12 @@ void main() {
     await tester.pumpWidget(
       const ProviderScope(child: MaterialApp(home: PaperScreen())),
     );
-    // memoryRepo FutureProvider 异步就绪（呼吸动画持续，故多次定长 pump
-    // 而非 pumpAndSettle）。
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
+    // memoryRepo FutureProvider 异步就绪（呼吸动画持续，故用定长 pump
+    // 轮询等待 InkLayer 挂载，而非 pumpAndSettle）。
+    final bootDeadline = DateTime.now().add(const Duration(seconds: 5));
+    while (find.byType(InkLayer).evaluate().isEmpty &&
+        DateTime.now().isBefore(bootDeadline)) {
+      await tester.pump(const Duration(milliseconds: 100));
     }
 
     expect(find.byType(AppBar), findsNothing);
