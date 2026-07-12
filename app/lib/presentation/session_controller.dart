@@ -152,6 +152,13 @@ class PaperSessionController extends SessionNotifier {
   /// 已合成但尚未开始绘制的后续句边界（相对于 _stagedStrokes）。
   final List<int> _stagedSentenceEnds = <int>[];
 
+  /// staged 中已完成的句子数量（含空句；空句也会产生边界项，不能仅靠
+  /// strokes 列表为空判断是否还有待处理的句子）。
+  int _stagedJobCount = 0;
+
+  /// 控制器是否已被 dispose；disposed 后所有异步 continuation 应立即退出。
+  bool _disposed = false;
+
   MemoryPage? _memoryPage;
   bool _helpVisible = false;
 
@@ -254,6 +261,7 @@ class PaperSessionController extends SessionNotifier {
         _stagedStrokes.clear();
         _stagedDurations.clear();
         _stagedSentenceEnds.clear();
+        _stagedJobCount = 0;
       case StartFadeReplyAnimation():
         _startFadeReply();
       case ArchiveTurn(:final transcript, :final reply):
@@ -321,7 +329,7 @@ class PaperSessionController extends SessionNotifier {
         _sm.state == SessionState.replying) {
       if (mapped is StreamDone &&
           (_replyQueue.isNotEmpty ||
-              _stagedStrokes.isNotEmpty ||
+              _stagedJobCount > 0 ||
               _inflightSyntheses > 0 ||
               _cursor < _sentenceEnds.length)) {
         _streamDonePending = true;
@@ -340,13 +348,12 @@ class PaperSessionController extends SessionNotifier {
   }
 
   SessionEvent _mapOracleEvent(OracleEvent e) => switch (e) {
-        InkEvent(:final text, :final lang) =>
-          InkReceived(text, lang: lang),
-        TranscriptEvent(:final text) => TranscriptReceived(text),
-        ShowEvent(:final memoryHint) => MemoryHintReceived(memoryHint),
-        DoneEvent() => const StreamDone(),
-        ErrorEvent(:final reason) => StreamError(reason),
-      };
+    InkEvent(:final text, :final lang) => InkReceived(text, lang: lang),
+    TranscriptEvent(:final text) => TranscriptReceived(text),
+    ShowEvent(:final memoryHint) => MemoryHintReceived(memoryHint),
+    DoneEvent() => const StreamDone(),
+    ErrorEvent(:final reason) => StreamError(reason),
+  };
 
   void _flushBuffered() {
     if (_buffered.isEmpty) return;
@@ -359,8 +366,9 @@ class PaperSessionController extends SessionNotifier {
 
   /// 合成单句回复，按首句/后续句分流到 visible 或 staged。
   ///
-  /// [generation] 为发起合成时的世代号；完成后比对 [_replyGeneration]，
-  /// 不匹配说明回合已结束（打断或 reset），丢弃结果防止跨轮污染。
+  /// [generation] 为发起合成时的世代号；完成后按 disposed → generation
+  /// → stop 顺序判定：disposed 后直接丢弃，generation 不匹配丢弃，
+  /// 后续句在打断后丢弃（但当前句 A 继续完成）。
   Future<void> _synthesizeSentence(String text, int generation) async {
     _inflightSyntheses++;
     final result = await scriptEngine.synthesize(
@@ -368,8 +376,17 @@ class PaperSessionController extends SessionNotifier {
       _replyOptions,
       rasterizer: glyphRasterizer,
     );
+    // P1-2: disposed 后任何迟到结果都丢弃。
+    if (_disposed) {
+      return;
+    }
     // 跨轮保护：世代不匹配说明本轮已结束，丢弃迟到结果。
     if (generation != _replyGeneration) {
+      return;
+    }
+    // P1-1: 后续句（已标记首句完成）且已触发打断 → 丢弃，不写 staged。
+    final isSubsequent = _firstSentenceDone;
+    if (isSubsequent && _stopAfterCurrent) {
       _inflightSyntheses--;
       return;
     }
@@ -387,6 +404,7 @@ class PaperSessionController extends SessionNotifier {
       _ensureWriteTimer();
     } else {
       // 后续句：追加到暂存区（不可见，打断时丢弃）。
+      _stagedJobCount++;
       if (result.strokes.isEmpty) {
         _stagedSentenceEnds.add(_stagedStrokes.length);
       } else {
@@ -417,6 +435,7 @@ class PaperSessionController extends SessionNotifier {
   }
 
   void _ensureWriteTimer() {
+    if (_disposed) return;
     if (_writeTimer != null) return;
     _elapsedMs = 0;
     _writeTimer = Timer.periodic(_tick, _onWriteTick);
@@ -454,7 +473,7 @@ class PaperSessionController extends SessionNotifier {
       _dispatch(const SentenceWriteDone());
 
       // 当前句画完，若未打断且有暂存的后续句，合并首句到可见层。
-      if (!_stopAfterCurrent && _stagedStrokes.isNotEmpty) {
+      if (!_stopAfterCurrent && _stagedJobCount > 0) {
         _mergeFirstStagedToVisible();
       }
 
@@ -462,7 +481,7 @@ class PaperSessionController extends SessionNotifier {
       if (_streamDonePending &&
           _inflightSyntheses == 0 &&
           _cursor >= _sentenceEnds.length &&
-          _stagedStrokes.isEmpty &&
+          _stagedJobCount == 0 &&
           !_stopAfterCurrent) {
         _streamDonePending = false;
         _dispatch(const StreamDone());
@@ -473,8 +492,17 @@ class PaperSessionController extends SessionNotifier {
   /// 将 staged 中首条句子合并到可见笔画列表。
   ///
   /// 合并后更新 [_sentenceEnds] 边界，后续 staged 边界重算。
+  /// 空句也可能留有 `_stagedJobCount` 和 `_stagedSentenceEnds` 边界项，
+  /// 因此用 job 计数而非 `_stagedStrokes.isEmpty` 判断是否有待处理句子。
   void _mergeFirstStagedToVisible() {
-    if (_stagedStrokes.isEmpty) return;
+    if (_stagedJobCount == 0) return;
+    _stagedJobCount--;
+    if (_stagedStrokes.isEmpty) {
+      // 空后续句：只消费边界，不合并笔画。
+      _sentenceEnds.add(_replyStrokes.length);
+      _stagedSentenceEnds.removeAt(0);
+      return;
+    }
     final consumed = _stagedSentenceEnds.first;
     _replyStrokes.addAll(_stagedStrokes.sublist(0, consumed));
     _replyDurations.addAll(_stagedDurations.sublist(0, consumed));
@@ -524,6 +552,7 @@ class PaperSessionController extends SessionNotifier {
     _stagedStrokes.clear();
     _stagedDurations.clear();
     _stagedSentenceEnds.clear();
+    _stagedJobCount = 0;
     _cursor = 0;
     _elapsedMs = 0;
     _replyProgress = 0;
@@ -538,8 +567,16 @@ class PaperSessionController extends SessionNotifier {
   void _notifyOpacity() => onReplyOpacity?.call(_replyOpacity);
 
   Future<void> _executeArchiveTurn(String transcript, String reply) async {
-    // 入口处深拷贝可见笔画快照（staged 在打断时已清空，快照不可变）。
-    final spiritSnapshot = List<SpiritStroke>.from(_replyStrokes);
+    // 入口处深拷贝可见笔画快照（逐笔复制 points，不可变）。
+    final spiritSnapshot = _replyStrokes
+        .map(
+          (s) => SpiritStroke(
+            points: List<SpiritPoint>.from(s.points),
+            width: s.width,
+            durationMs: s.durationMs,
+          ),
+        )
+        .toList();
     try {
       await memoryRepository.append(
         MemoryPage(
@@ -601,9 +638,7 @@ class PaperSessionController extends SessionNotifier {
     _idleTimer = Timer(duration, () {
       _idleTimer = null;
       final bounds = _boundsOf(inkHandle.strokes);
-      _dispatch(
-        IdleTimeout(inkBounds: bounds ?? InkBounds.zero),
-      );
+      _dispatch(IdleTimeout(inkBounds: bounds ?? InkBounds.zero));
     });
   }
 
@@ -637,6 +672,13 @@ class PaperSessionController extends SessionNotifier {
     _fadeTimer?.cancel();
     _replyQueue.clear();
     _stagedStrokes.clear();
+    _stagedDurations.clear();
+    _stagedSentenceEnds.clear();
+    _replyStrokes.clear();
+    _replyDurations.clear();
+    _sentenceEnds.clear();
+    _disposed = true;
+    _replyGeneration++; // 使任何在途的迟到合成失效
     _listeners.clear();
     onReplyProgress = null;
     onReplyOpacity = null;

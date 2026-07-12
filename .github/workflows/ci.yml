@@ -69,6 +69,28 @@ jobs:
           name: moling-interrupt-debug-${{ github.sha }}
           path: moling-0.1.0+2-interrupt-debug.apk
 
+  build-android-memory:
+    runs-on: ubuntu-latest
+    needs: analyze-and-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.5
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter build apk --debug --dart-define=MOLING_SCENARIO=memory
+        working-directory: app
+      - name: Rename APK
+        run: |
+          cp app/build/app/outputs/flutter-apk/app-debug.apk \
+            moling-0.1.0+2-memory-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moling-memory-debug-${{ github.sha }}
+          path: moling-0.1.0+2-memory-debug.apk
+
   build-ios:
     runs-on: macos-latest
     needs: analyze-and-test

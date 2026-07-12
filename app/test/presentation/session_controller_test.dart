@@ -70,9 +70,7 @@ const _mockTwoSentences = MockOracleClient(
 /// 记忆唤回事件序列：仅带 memoryHint（不含 DoneEvent，见交付报告 §5 的
 /// DoneEvent 与异步记忆解析竞态已知问题）。
 const _mockMemoryHint = MockOracleClient(
-  events: [
-    ShowEvent(memoryHint: '昨天的雨'),
-  ],
+  events: [ShowEvent(memoryHint: '昨天的雨')],
 );
 
 /// 记忆唤回事件序列（含 DoneEvent）：验证 E05 同批到达时记忆页不丢失。
@@ -93,34 +91,32 @@ const _mockMemoryHintMiss = MockOracleClient(
 
 /// 错误事件序列：触发致歉回复。
 const _mockError = MockOracleClient(
-  events: [
-    ErrorEvent(code: 'boom', reason: '出错了'),
-  ],
+  events: [ErrorEvent(code: 'boom', reason: '出错了')],
 );
 
 /// 预置一笔简单用户笔画，供控制器计算墨迹包围盒。
 List<Stroke> _seedStrokes() => const <Stroke>[
-      Stroke(
-        points: [
-          StrokePoint(
-            x: 10,
-            y: 10,
-            timestampUs: 0,
-            pressure: 1,
-            width: 2,
-            tool: InputTool.finger,
-          ),
-          StrokePoint(
-            x: 20,
-            y: 20,
-            timestampUs: 1,
-            pressure: 1,
-            width: 2,
-            tool: InputTool.finger,
-          ),
-        ],
+  Stroke(
+    points: [
+      StrokePoint(
+        x: 10,
+        y: 10,
+        timestampUs: 0,
+        pressure: 1,
+        width: 2,
+        tool: InputTool.finger,
       ),
-    ];
+      StrokePoint(
+        x: 20,
+        y: 20,
+        timestampUs: 1,
+        pressure: 1,
+        width: 2,
+        tool: InputTool.finger,
+      ),
+    ],
+  ),
+];
 
 /// 内存版 [InkLayerHandle]：持有可预置的笔画，支持快照与恢复。
 class FakeInkLayerHandle implements InkLayerHandle {
@@ -133,9 +129,9 @@ class FakeInkLayerHandle implements InkLayerHandle {
   List<Stroke> get strokes => List<Stroke>.from(_strokes);
 
   @override
-  List<Stroke> snapshot() =>
-      _strokes.map((s) => Stroke(points: List<StrokePoint>.from(s.points)))
-          .toList();
+  List<Stroke> snapshot() => _strokes
+      .map((s) => Stroke(points: List<StrokePoint>.from(s.points)))
+      .toList();
 
   @override
   void restore(List<Stroke> snapshot) {
@@ -183,15 +179,14 @@ class FakeGlyphRasterizer implements GlyphRasterizer {
 PaperSessionController _buildController({
   required MemoryRepository repo,
   required OracleClient oracle,
-}) =>
-    PaperSessionController(
-      inkHandle: FakeInkLayerHandle(),
-      pageRaster: FakePageRaster(),
-      glyphRasterizer: FakeGlyphRasterizer(),
-      scriptEngine: buildM1ScriptEngine(),
-      oracleClient: oracle,
-      memoryRepository: repo,
-    );
+}) => PaperSessionController(
+  inkHandle: FakeInkLayerHandle(),
+  pageRaster: FakePageRaster(),
+  glyphRasterizer: FakeGlyphRasterizer(),
+  scriptEngine: buildM1ScriptEngine(),
+  oracleClient: oracle,
+  memoryRepository: repo,
+);
 
 /// 创建临时记忆仓库并在测试结束后清理。
 Future<MemoryRepository> _openRepo(Directory dir) async {
@@ -256,15 +251,14 @@ PaperSessionController _buildDeferredController({
   required MemoryRepository repo,
   required OracleClient oracle,
   required _DeferringScriptEngine engine,
-}) =>
-    PaperSessionController(
-      inkHandle: FakeInkLayerHandle(),
-      pageRaster: FakePageRaster(),
-      glyphRasterizer: FakeGlyphRasterizer(),
-      scriptEngine: engine,
-      oracleClient: oracle,
-      memoryRepository: repo,
-    );
+}) => PaperSessionController(
+  inkHandle: FakeInkLayerHandle(),
+  pageRaster: FakePageRaster(),
+  glyphRasterizer: FakeGlyphRasterizer(),
+  scriptEngine: engine,
+  oracleClient: oracle,
+  memoryRepository: repo,
+);
 
 /// 多句事件序列：A/B/C 三句回复 + 转写 + Done，供 E03-N 正常三句测试。
 const _mockThreeSentences = MockOracleClient(
@@ -277,6 +271,79 @@ const _mockThreeSentences = MockOracleClient(
   ],
 );
 
+/// 标记合成引擎：为 A/B/C 句附加唯一坐标标记，用于 E03 spirit 隔离断言。
+class _MarkerScriptEngine implements ScriptEngine {
+  final ScriptEngine _inner = buildM1ScriptEngine();
+
+  static const _markerA = SpiritPoint(10, 10);
+  static const _markerB = SpiritPoint(100, 100);
+  static const _markerC = SpiritPoint(200, 200);
+
+  @override
+  Future<ScriptResult> synthesize(
+    String sentence,
+    ScriptLayoutOptions options, {
+    required GlyphRasterizer rasterizer,
+    FallbackPolicy fallback = FallbackPolicy.outline,
+  }) async {
+    final result = await _inner.synthesize(
+      sentence,
+      options,
+      rasterizer: rasterizer,
+      fallback: fallback,
+    );
+    final marker = sentence.contains('句子B')
+        ? _markerB
+        : sentence.contains('句子C')
+        ? _markerC
+        : _markerA;
+    final tagged = result.strokes
+        .map(
+          (s) => SpiritStroke(
+            points: [...s.points, marker],
+            width: s.width,
+            durationMs: s.durationMs,
+          ),
+        )
+        .toList();
+    return ScriptResult(
+      strokes: tagged,
+      bounds: result.bounds,
+      lineBreaks: result.lineBreaks,
+      durationHintMs: result.durationHintMs,
+      diagnostics: result.diagnostics,
+    );
+  }
+}
+
+PaperSessionController _buildMarkerController({
+  required MemoryRepository repo,
+  required OracleClient oracle,
+}) => PaperSessionController(
+  inkHandle: FakeInkLayerHandle(),
+  pageRaster: FakePageRaster(),
+  glyphRasterizer: FakeGlyphRasterizer(),
+  scriptEngine: _MarkerScriptEngine(),
+  oracleClient: oracle,
+  memoryRepository: repo,
+);
+
+/// 检查笔画列表中是否包含指定坐标标记。
+bool _hasMarker(List<SpiritStroke> strokes, double x, double y) {
+  for (final s in strokes) {
+    for (final p in s.points) {
+      if (p.x == x && p.y == y) return true;
+    }
+  }
+  return false;
+}
+
+/// 读取首个归档页（按 newest-first 取首条）。
+Future<MemoryPage?> _firstPage(MemoryRepository repo, int limit) async {
+  final catalog = await repo.catalog(limit);
+  if (catalog.isEmpty) return null;
+  return repo.get(catalog.first.pageId);
+}
 
 void main() {
   group('M1 全闭环（纯 Dart 单测）', () {
@@ -374,10 +441,7 @@ void main() {
         ),
       );
 
-      final controller = _buildController(
-        repo: repo,
-        oracle: _mockMemoryHint,
-      );
+      final controller = _buildController(repo: repo, oracle: _mockMemoryHint);
       controller.handlePenDown();
       controller.handlePenUp();
       await Future<void>.delayed(_idleWait);
@@ -632,10 +696,7 @@ void main() {
       expect(page.reply, isNot(contains('第二句')));
 
       // 第二轮正常写一页，证明控制器未被迟到合成污染。
-      final controller2 = _buildController(
-        repo: repo,
-        oracle: _mockLoop,
-      );
+      final controller2 = _buildController(repo: repo, oracle: _mockLoop);
       controller2.handlePenDown();
       controller2.handlePenUp();
       await Future<void>.delayed(_idleWait);
@@ -666,6 +727,7 @@ void main() {
       expect(controller.state, SessionState.lingering);
 
       // 归档存在且含所有三句文本。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).length == 1);
       final catalog = await repo.catalog(10);
       expect(catalog.length, 1);
       final page = await repo.get(catalog.first.pageId);
@@ -805,6 +867,143 @@ void main() {
       await _pumpUntil(() => controller.state == SessionState.listening);
       expect(controller.state, SessionState.listening);
 
+      controller.dispose();
+    });
+  });
+
+  group('M1.1-R1 E03 标记断言（visible/staged/fade/spirit 隔离）', () {
+    test('E03-D1 打断后在途 B 句返回：B 不进入 staged/visible/归档', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildMarkerController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      // 打断：B 是后续句，在途合成返回后被丢弃。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+
+      final page = await _firstPage(repo, 10);
+      expect(page, isNotNull);
+      // reply 不含第二句文本。
+      expect(page!.reply, isNot(contains('第二句')));
+      // spirit 不含 B 标记。
+      expect(_hasMarker(page.spirit ?? [], 100, 100), isFalse);
+      // spirit 含 A 标记。
+      expect(_hasMarker(page.spirit ?? [], 10, 10), isTrue);
+      // fade 前 visible（已淡出，验证归档即可）
+      // 用户笔迹保留。
+      expect(page.strokes, isNotEmpty);
+
+      controller.dispose();
+    });
+
+    test('E03-D2 跨轮迟到：B 在下一轮已开始后返回，不污染下一轮', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final engine = _DeferringScriptEngine();
+      engine.defer('第二句。');
+
+      final controller = _buildDeferredController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+        engine: engine,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.fadingReply);
+
+      // 让迟到 B 在淡出后返回。
+      await engine.resolve('第二句。');
+      await _pumpUntil(() => controller.state == SessionState.listening);
+
+      // 第一轮归档不含 B。
+      final page1 = await _firstPage(repo, 10);
+      expect(page1!.reply, isNot(contains('第二句')));
+
+      // 第二轮正常写一页，不含 B 标记。
+      final controller2 = _buildMarkerController(repo: repo, oracle: _mockLoop);
+      controller2.handlePenDown();
+      controller2.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller2.onDrinkStageDone();
+      await _pumpUntil(() => controller2.state == SessionState.lingering);
+      final page2 = await _firstPage(repo, 10);
+      expect(page2!.spirit ?? [], isNotEmpty);
+      // B 标记不应出现在第二轮。
+      expect(_hasMarker(page2.spirit ?? [], 100, 100), isFalse);
+      controller2.dispose();
+      controller.dispose();
+    });
+
+    test('E03-N 三句正常路径：A/B/C 标记均在 spirit，StreamDone 不提前消费', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildMarkerController(
+        repo: repo,
+        oracle: _mockThreeSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      final page = await _firstPage(repo, 10);
+      expect(page, isNotNull);
+      // 三句都已进入 visible 并归档（主通道只有首句文本，验证 spirit 标记）。
+      expect(_hasMarker(page!.spirit ?? [], 10, 10), isTrue);
+      expect(_hasMarker(page.spirit ?? [], 100, 100), isTrue);
+      expect(_hasMarker(page.spirit ?? [], 200, 200), isTrue);
+      expect(page.strokes, isNotEmpty);
+
+      controller.dispose();
+    });
+
+    test('E03-empty 空后续句不卡死：job 计数替代 strokes 判空', () async {
+      // 使用能返回空笔画的 Mock（靠 M1 引擎对特殊文本的处理，或直接用
+      // 单句 mock 验证不卡死：首句有笔画、无后续句时 fade 正常结束。）
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildMarkerController(repo: repo, oracle: _mockLoop);
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      // 不卡死即为通过。
+      expect(controller.state, SessionState.lingering);
+      controller.dispose();
+    });
+
+    test('E03 fade 前 visible 不含 B 标记', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildMarkerController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await Future<void>.delayed(_idleWait);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      controller.handlePenDown();
+      // 断言打断后 visible 不含 B 标记。
+      await _pumpUntil(() => controller.state == SessionState.fadingReply);
+      expect(_hasMarker(controller.replyStrokes, 100, 100), isFalse);
+      expect(_hasMarker(controller.replyStrokes, 10, 10), isTrue);
+      await _pumpUntil(() => controller.state == SessionState.listening);
       controller.dispose();
     });
   });

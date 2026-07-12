@@ -5,6 +5,7 @@ import 'package:moling_app/core/page_raster/page_raster.dart';
 import 'package:moling_app/core/script_engine/script_engine.dart';
 import 'package:moling_app/data/memory_repo/memory_repo.dart';
 import 'package:moling_app/data/oracle_client/oracle_client.dart';
+import 'package:moling_app/data/oracle_client/scenario_oracle_client.dart';
 import 'package:moling_app/presentation/rendering/flutter_glyph_rasterizer.dart';
 import 'package:moling_app/presentation/rendering/flutter_page_raster.dart';
 import 'package:moling_app/presentation/rendering/m1_script_engine_factory.dart';
@@ -30,37 +31,13 @@ final glyphRasterizerProvider = Provider<GlyphRasterizer>(
 const _scenario = String.fromEnvironment('MOLING_SCENARIO');
 
 /// Oracle 客户端（P1 用 mock，场景由 MOLING_SCENARIO 编译参数选择）。
+///
+/// 使用 [ScenarioOracleClient]（有状态，按 commit 次数切换事件）以支持
+/// memory 场景的跨轮记忆唤回（首轮归档 → 次轮 ShowEvent + DoneEvent）。
 final oracleClientProvider = Provider<OracleClient>(
-  (ref) => switch (_scenario) {
-    'interrupt' => const MockOracleClient(
-      events: [
-        InkEvent(text: '句子A。', lang: 'zh'),
-        InkEvent(text: '句子B。', lang: 'zh'),
-        InkEvent(text: '句子C。', lang: 'zh'),
-        TranscriptEvent(text: '多句测试转写'),
-        DoneEvent(usage: 0, pagesLeft: 100),
-      ],
-    ),
-    'memory' => const MockOracleClient(
-      events: [
-        InkEvent(text: '昨天的雨下了一整天', lang: 'zh'),
-        TranscriptEvent(text: '昨天的雨下了一整天'),
-        DoneEvent(usage: 0, pagesLeft: 100),
-      ],
-    ),
-    'error' => const MockOracleClient(
-      events: [
-        ErrorEvent(code: '500', reason: '服务暂不可用'),
-      ],
-    ),
-    _ => const MockOracleClient(
-      events: [
-        InkEvent(text: '我听见你了。', lang: 'zh'),
-        TranscriptEvent(text: '本页文字暂未接入真实识别'),
-        DoneEvent(usage: 0, pagesLeft: 100),
-      ],
-    ),
-  },
+  (ref) => ScenarioOracleClient(
+    scenario: _scenario.isEmpty ? 'normal' : _scenario,
+  ),
 );
 
 /// 手写合成引擎（M1：西文 / 中文缺字走 outline 兜底）。
