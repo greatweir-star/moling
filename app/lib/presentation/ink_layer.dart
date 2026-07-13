@@ -42,6 +42,13 @@ class InkLayerState extends State<InkLayer> {
   late final List<Stroke> _displayStrokes;
   final _Repaint _repaint = _Repaint();
 
+  /// 稳定的实时采样点引用，传给 [InkPainter.current]。
+  ///
+  /// 指针事件处理中同步更新此列表，使 [InkPainter] 在重绘时能读取最新采样，
+  /// 避免每次移动重新创建 [InkPainter] 实例（[InkEngine.currentRaw] 每次
+  /// 返回新列表，无法在重绘时反映引擎最新状态）。
+  final List<InkSample> _liveSamples = [];
+
   @override
   void initState() {
     super.initState();
@@ -87,22 +94,33 @@ class InkLayerState extends State<InkLayer> {
 
   void _onPointerDown(PointerDownEvent event) {
     _engine.beginStroke(_toSample(event));
+    _syncLiveSamples();
     _repaint.signal();
   }
 
   void _onPointerMove(PointerMoveEvent event) {
     _engine.addSample(_toSample(event));
+    _syncLiveSamples();
     _repaint.signal();
   }
 
   void _onPointerUp(PointerUpEvent event) {
     _commitEnded();
+    _liveSamples.clear();
     _repaint.signal();
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
     _commitEnded();
+    _liveSamples.clear();
     _repaint.signal();
+  }
+
+  /// 把引擎的当前原始采样同步到 [_liveSamples]。
+  void _syncLiveSamples() {
+    _liveSamples
+      ..clear()
+      ..addAll(_engine.currentRaw);
   }
 
   void _commitEnded() {
@@ -138,7 +156,7 @@ class InkLayerState extends State<InkLayer> {
         child: CustomPaint(
           painter: InkPainter(
             strokes: _displayStrokes,
-            current: _engine.currentRaw,
+            current: _liveSamples,
             repaint: _repaint,
           ),
           size: Size.infinite,

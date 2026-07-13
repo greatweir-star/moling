@@ -13,8 +13,8 @@ class OutlineScriptEngine implements ScriptEngine {
   const OutlineScriptEngine();
 
   String _fontFor(String char) {
-    // 中文缺字兜底走行书字体，西文/数字/标点走手写体。
-    return classify(char) == ScriptType.cjk ? 'MoLingCursive' : 'DancingScript';
+    // 中文缺字兜底走楷体（LXGW 文楷），西文/数字/标点走手写体。
+    return classify(char) == ScriptType.cjk ? 'LXGW' : 'DancingScript';
   }
 
   /// 渲染单个字形（缺失时按 [fallback] 决定占位框或跳过）。
