@@ -122,23 +122,27 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
                 breath: _breath,
               ),
             ),
-            CustomPaint(
-              painter: ReplyLayer(
-                strokes: _controller.replyStrokes,
-                progress: _progress,
-                opacity: _opacity,
-                origin: const ui.Offset(28, 110),
+            IgnorePointer(
+              child: CustomPaint(
+                painter: ReplyLayer(
+                  strokes: _controller.replyStrokes,
+                  progress: _progress,
+                  opacity: _opacity,
+                  origin: const ui.Offset(28, 110),
+                ),
+                size: Size.infinite,
               ),
-              size: Size.infinite,
             ),
             ListenableBuilder(
               listenable: _state,
               builder: (context, _) {
                 final page = _controller.memoryPage;
                 if (page == null) return const SizedBox.shrink();
-                return CustomPaint(
-                  painter: _MemoryPainter(page.strokes),
-                  size: Size.infinite,
+                return IgnorePointer(
+                  child: CustomPaint(
+                    painter: _MemoryPainter(page.strokes),
+                    size: Size.infinite,
+                  ),
                 );
               },
             ),
