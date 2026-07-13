@@ -1,6 +1,7 @@
 /// 纸张主画布与六层整合。
 library;
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -93,7 +94,7 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
       onPointerDown: (_) => _controller.handlePenDown(),
       onPointerUp: (_) => _controller.handlePenUp(),
       child: Scaffold(
-        backgroundColor: const Color(0xFFFAF8F3),
+        backgroundColor: const Color(0xFFD8C49A),
         body: Stack(
           children: [
             const _PaperBackground(),
@@ -179,7 +180,7 @@ class _PaperPlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const ColoredBox(
-        color: Color(0xFFFAF8F3),
+        color: Color(0xFFD8C49A),
         child: SizedBox.expand(),
       );
 }
@@ -197,14 +198,70 @@ class _PaperBackground extends StatelessWidget {
 class _PaperTexturePainter extends CustomPainter {
   const _PaperTexturePainter();
 
+  /// 用固定种子保证纹理稳定不随帧变化。
+  static const int _seed = 1701;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFFEAE6DC)
-      ..strokeWidth = 0.5;
-    const spacing = 40.0;
-    for (var y = spacing; y < size.height; y += spacing) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    if (size.width <= 0 || size.height <= 0) return;
+    final random = math.Random(_seed);
+
+    // 1) 纤维纹理：水平方向
+    final fiberPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    for (double y = 0; y < size.height; y += 3.0) {
+      if (random.nextDouble() < 0.55) continue;
+      fiberPaint.strokeWidth = 0.15 + random.nextDouble() * 0.35;
+      fiberPaint.color = Color.fromARGB(
+        (random.nextDouble() * 25).round() + 5,
+        0xA0, 0x88, 0x60,
+      );
+      final xOff = (random.nextDouble() - 0.5) * 4;
+      canvas.drawLine(
+        Offset(xOff, y),
+        Offset(size.width + xOff, y),
+        fiberPaint,
+      );
+    }
+
+    // 2) 纤维纹理：垂直方向（稀疏一些）
+    for (double x = 0; x < size.width; x += 4.0) {
+      if (random.nextDouble() < 0.65) continue;
+      fiberPaint.strokeWidth = 0.1 + random.nextDouble() * 0.25;
+      fiberPaint.color = Color.fromARGB(
+        (random.nextDouble() * 20).round() + 3,
+        0xA0, 0x88, 0x60,
+      );
+      final yOff = (random.nextDouble() - 0.5) * 4;
+      canvas.drawLine(
+        Offset(x, yOff),
+        Offset(x, size.height + yOff),
+        fiberPaint,
+      );
+    }
+
+    // 3) 边缘旧化晕染（vignette）
+    final rect = Offset.zero & size;
+    final vignetteShader = ui.Gradient.radial(
+      rect.center,
+      size.shortestSide * 0.50,
+      const [Color(0x00000000), Color(0x20806040), Color(0x60806040)],
+      const [0.50, 0.80, 1.0],
+    );
+    canvas.drawRect(rect, Paint()..shader = vignetteShader);
+
+    // 4) 不规则旧化斑点
+    for (var i = 0; i < 80; i++) {
+      final x = random.nextDouble() * size.width;
+      final y = random.nextDouble() * size.height;
+      final r = 2.0 + random.nextDouble() * 10.0;
+      final alpha = (random.nextDouble() * 25).round() + 5;
+      canvas.drawCircle(
+        Offset(x, y),
+        r,
+        Paint()..color = Color.fromARGB(alpha, 0x80, 0x60, 0x40),
+      );
     }
   }
 
@@ -290,7 +347,7 @@ class _HelpCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const ColoredBox(
-        color: Color(0xCCFAF8F3),
+        color: Color(0xCCD8C49A),
         child: Center(
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: 32),
