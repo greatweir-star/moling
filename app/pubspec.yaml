@@ -26,6 +26,13 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: MoLingCursive
+      fonts:
+        - asset: assets/fonts/MaShanZheng-Regular.ttf
+    - family: LXGW
+      fonts:
+        - asset: assets/fonts/LXGWWenKai-Regular.ttf
   assets:
     - assets/fonts/
     - assets/background_b.png
