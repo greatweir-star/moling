@@ -1,11 +1,11 @@
 /// DeepSeek 调试直连客户端：使用 OpenAI-compatible `/chat/completions`
 /// 接口接入 DeepSeek 后端，流经 [StreamParser] 转墨灵事件。
 ///
-/// 配置通过 `--dart-define` 编译参数注入，API key 不入源码/提交/日志。
+/// API key 优先级：`--dart-define` 编译参数 > 本地 key 文件 fallback。
 ///
-/// - `--dart-define=DEEPSEEK_API_KEY=<key>`（必须）
+/// - `--dart-define=DEEPSEEK_API_KEY=<key>`（可选，可覆盖本地 key）
 /// - `--dart-define=DEEPSEEK_BASE_URL=<url>`（可选，默认 https://api.deepseek.com）
-/// - `--dart-define=DEEPSEEK_MODEL=<model>`（可选，默认 deepseek-chat）
+/// - `--dart-define=DEEPSEEK_MODEL=<model>`（可选，默认 deepseek-v4-pro）
 library;
 
 import 'dart:async';
@@ -13,6 +13,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:moling_app/data/memory_repo/memory_repo.dart';
+import 'package:moling_app/data/oracle_client/deepseek_key_dev.dart';
 import 'package:moling_app/data/oracle_client/oracle_client.dart';
 import 'package:moling_app/data/oracle_client/stream_parser.dart';
 
@@ -213,15 +214,19 @@ String _openAiUserText(List<MemoryCatalogItem> catalog) {
       'Reply to what is written in the diary.';
 }
 
-/// 从编译常量读取 DeepSeek 配置，若未提供 key 则返回 null。
+/// 从编译常量或本地 key 文件读取 DeepSeek 配置。
 ///
-/// 通过 `--dart-define=DEEPSEEK_API_KEY=...` 安全注入。
+/// API key 优先级（从左到右）：
+/// 1. `--dart-define=DEEPSEEK_API_KEY=...`（可在构建时覆盖）
+/// 2. `deepseek_key_dev.dart` 中的本地开发 key（已 gitignore）
+///
 /// 可选配置：
 /// - `--dart-define=DEEPSEEK_BASE_URL=...`（默认 https://api.deepseek.com）
-/// - `--dart-define=DEEPSEEK_MODEL=...`（默认 deepseek-chat）
+/// - `--dart-define=DEEPSEEK_MODEL=...`（默认 deepseek-v4-pro）
 OracleConfig? deepSeekConfigFromDefine() {
   const key = String.fromEnvironment('DEEPSEEK_API_KEY');
-  if (key.isEmpty) return null;
+  final effectiveKey = key.isNotEmpty ? key : devApiKey;
+  if (effectiveKey.isEmpty) return null;
 
   final baseUrl =
       const String.fromEnvironment('DEEPSEEK_BASE_URL')
@@ -232,11 +237,11 @@ OracleConfig? deepSeekConfigFromDefine() {
   final model =
       const String.fromEnvironment('DEEPSEEK_MODEL').isNotEmpty
           ? const String.fromEnvironment('DEEPSEEK_MODEL')
-          : 'deepseek-chat';
+          : 'deepseek-v4-pro';
 
   return OracleConfig(
     baseUrl: baseUrl,
-    apiKey: key,
+    apiKey: effectiveKey,
     model: model,
   );
 }

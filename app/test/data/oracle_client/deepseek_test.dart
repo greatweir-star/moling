@@ -23,7 +23,7 @@ import 'package:moling_app/di.dart';
 const _config = OracleConfig(
   baseUrl: 'https://api.deepseek.com',
   apiKey: 'test-deepseek-key',
-  model: 'deepseek-chat',
+  model: 'deepseek-v4-pro',
   retryBaseDelay: Duration.zero,
   connectTimeout: Duration(milliseconds: 100),
   readTimeout: Duration(milliseconds: 100),
@@ -128,7 +128,7 @@ void main() {
       );
       await _commit(client);
       expect(body, isNotNull);
-      expect(body!['model'] as String, 'deepseek-chat');
+      expect(body!['model'] as String, 'deepseek-v4-pro');
       expect(body!['stream'] as bool, true);
       expect(body!['messages'] as List<dynamic>, isA<List<dynamic>>());
     });
@@ -284,7 +284,7 @@ void main() {
       const timeoutConfig = OracleConfig(
         baseUrl: 'https://api.deepseek.com',
         apiKey: 'test-key',
-        model: 'deepseek-chat',
+        model: 'deepseek-v4-pro',
         connectTimeout: Duration(milliseconds: 1),
         retryBaseDelay: Duration.zero,
       );
@@ -304,7 +304,7 @@ void main() {
       const customConfig = OracleConfig(
         baseUrl: 'https://custom.deepseek.example.com',
         apiKey: 'key',
-        model: 'deepseek-chat',
+        model: 'deepseek-v4-pro',
         retryBaseDelay: Duration.zero,
       );
       Uri? capturedUri;
@@ -393,22 +393,29 @@ void main() {
   });
 
   group('deepSeekConfigFromDefine', () {
-    test('无 key 时返回 null', () {
-      // 测试环境下没有 `--dart-define=DEEPSEEK_API_KEY=...`
+    test('默认返回 deepseek-v4-pro', () {
+      // 本地 key 文件提供 key 时，返回有效配置
       final config = deepSeekConfigFromDefine();
-      expect(config, isNull);
+      expect(config, isNotNull);
+      expect(config!.model, 'deepseek-v4-pro');
+      expect(config.baseUrl, 'https://api.deepseek.com');
+    });
+
+    test('默认 key 不为空', () {
+      final config = deepSeekConfigFromDefine();
+      expect(config, isNotNull);
+      expect(config!.apiKey, isNotEmpty);
     });
   });
 
   group('oracleClientProvider 默认行为', () {
-    test('无 dart-define 时 provider 使用 ScenarioOracleClient', () {
-      // 在默认测试环境下没有 `--dart-define=DEEPSEEK_API_KEY`，
-      // oracleClientProvider 应产出 ScenarioOracleClient(normal)，
-      // 确保现有测试不依赖网络。
+    test('本地 key 存在时 provider 使用 DeepSeekOracleClient', () {
+      // 本地 deepseek_key_dev.dart 有 key 时，
+      // oracleClientProvider 应产出 DeepSeekOracleClient。
       final container = ProviderContainer();
       addTearDown(container.dispose);
       final client = container.read(oracleClientProvider);
-      expect(client, isA<OracleClient>());
+      expect(client, isA<DeepSeekOracleClient>());
     });
   });
 }

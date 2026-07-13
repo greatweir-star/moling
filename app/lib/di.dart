@@ -31,30 +31,21 @@ final glyphRasterizerProvider = Provider<GlyphRasterizer>(
 /// - error：ErrorEvent 验证错误回退
 const _scenario = String.fromEnvironment('MOLING_SCENARIO');
 
-/// DEEPSEEK_API_KEY 编译参数（安全注入，不入源码/提交/日志）。
-///
-/// 通过 `--dart-define=DEEPSEEK_API_KEY=<key>` 配置。
-/// 可选配置：
-/// - `--dart-define=DEEPSEEK_BASE_URL=<url>`（默认 https://api.deepseek.com）
-/// - `--dart-define=DEEPSEEK_MODEL=<model>`（默认 deepseek-chat）
-const _deepSeekKey = String.fromEnvironment('DEEPSEEK_API_KEY');
-
 /// Oracle 客户端（按优先级：MOLING_SCENARIO > DeepSeek > Scenario 默认）。
 ///
 /// 优先级：
 /// 1. MOLING_SCENARIO 已设置 → [ScenarioOracleClient]（离线测试场景）
-/// 2. DEEPSEEK_API_KEY 已设置 → [DeepSeekOracleClient]
+/// 2. DEEPSEEK_API_KEY 或本地 key 可用 → [DeepSeekOracleClient]
 /// 3. 否则 → [ScenarioOracleClient]（默认 normal，现有测试不依赖网络）
 final oracleClientProvider = Provider<OracleClient>((ref) {
   // 优先级 1：场景模式（离线测试，不受网络影响）
   if (_scenario.isNotEmpty) {
     return ScenarioOracleClient(scenario: _scenario);
   }
-  // 优先级 2：DeepSeek 直连模式
-  if (_deepSeekKey.isNotEmpty) {
-    return DeepSeekOracleClient(
-      config: deepSeekConfigFromDefine()!,
-    );
+  // 优先级 2：DeepSeek 直连模式（含本地 key fallback）
+  final config = deepSeekConfigFromDefine();
+  if (config != null) {
+    return DeepSeekOracleClient(config: config);
   }
   // 优先级 3：场景降级（保持向后兼容，现有测试不依赖网络）
   return ScenarioOracleClient(scenario: 'normal');
