@@ -1,7 +1,6 @@
 /// 纸张主画布与六层整合。
 library;
 
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -53,6 +52,7 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
   final ValueNotifier<SessionState> _state =
       ValueNotifier<SessionState>(SessionState.listening);
   late final AnimationController _breath;
+  bool _showGuide = true;
 
   @override
   void initState() {
@@ -91,10 +91,14 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
   @override
   Widget build(BuildContext context) {
     return Listener(
-      onPointerDown: (_) => _controller.handlePenDown(),
-      onPointerUp: (_) => _controller.handlePenUp(),
+      onPointerDown: (_) {
+        if (!_showGuide) _controller.handlePenDown();
+      },
+      onPointerUp: (_) {
+        if (!_showGuide) _controller.handlePenUp();
+      },
       child: Scaffold(
-        backgroundColor: const Color(0xFFD8C49A),
+        backgroundColor: Colors.transparent,
         body: Stack(
           children: [
             const _PaperBackground(),
@@ -150,6 +154,18 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
                 );
               },
             ),
+            if (_showGuide)
+              _GuideOverlay(onStart: () => setState(() => _showGuide = false)),
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 8,
+              right: 8,
+              child: _MenuButton(
+                onClear: () {
+                  _inkKey.currentState?.clear();
+                },
+                onHelp: () => _controller.handleHelpTap(),
+              ),
+            ),
           ],
         ),
       ),
@@ -189,84 +205,131 @@ class _PaperBackground extends StatelessWidget {
   const _PaperBackground();
 
   @override
-  Widget build(BuildContext context) => const CustomPaint(
-        painter: _PaperTexturePainter(),
-        size: Size.infinite,
+  Widget build(BuildContext context) => const SizedBox.expand(
+        child: Image(
+          image: AssetImage('assets/background_b.png'),
+          fit: BoxFit.cover,
+        ),
       );
 }
 
-class _PaperTexturePainter extends CustomPainter {
-  const _PaperTexturePainter();
+class _GuideOverlay extends StatelessWidget {
+  const _GuideOverlay({required this.onStart});
 
-  /// 用固定种子保证纹理稳定不随帧变化。
-  static const int _seed = 1701;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.width <= 0 || size.height <= 0) return;
-    final random = math.Random(_seed);
-
-    // 1) 纤维纹理：水平方向
-    final fiberPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    for (double y = 0; y < size.height; y += 3.0) {
-      if (random.nextDouble() < 0.55) continue;
-      fiberPaint.strokeWidth = 0.15 + random.nextDouble() * 0.35;
-      fiberPaint.color = Color.fromARGB(
-        (random.nextDouble() * 25).round() + 5,
-        0xA0, 0x88, 0x60,
-      );
-      final xOff = (random.nextDouble() - 0.5) * 4;
-      canvas.drawLine(
-        Offset(xOff, y),
-        Offset(size.width + xOff, y),
-        fiberPaint,
-      );
-    }
-
-    // 2) 纤维纹理：垂直方向（稀疏一些）
-    for (double x = 0; x < size.width; x += 4.0) {
-      if (random.nextDouble() < 0.65) continue;
-      fiberPaint.strokeWidth = 0.1 + random.nextDouble() * 0.25;
-      fiberPaint.color = Color.fromARGB(
-        (random.nextDouble() * 20).round() + 3,
-        0xA0, 0x88, 0x60,
-      );
-      final yOff = (random.nextDouble() - 0.5) * 4;
-      canvas.drawLine(
-        Offset(x, yOff),
-        Offset(x, size.height + yOff),
-        fiberPaint,
-      );
-    }
-
-    // 3) 边缘旧化晕染（vignette）
-    final rect = Offset.zero & size;
-    final vignetteShader = ui.Gradient.radial(
-      rect.center,
-      size.shortestSide * 0.50,
-      const [Color(0x00000000), Color(0x20806040), Color(0x60806040)],
-      const [0.50, 0.80, 1.0],
-    );
-    canvas.drawRect(rect, Paint()..shader = vignetteShader);
-
-    // 4) 不规则旧化斑点
-    for (var i = 0; i < 80; i++) {
-      final x = random.nextDouble() * size.width;
-      final y = random.nextDouble() * size.height;
-      final r = 2.0 + random.nextDouble() * 10.0;
-      final alpha = (random.nextDouble() * 25).round() + 5;
-      canvas.drawCircle(
-        Offset(x, y),
-        r,
-        Paint()..color = Color.fromARGB(alpha, 0x80, 0x60, 0x40),
-      );
-    }
-  }
+  final VoidCallback onStart;
 
   @override
-  bool shouldRepaint(covariant CustomPainter old) => false;
+  Widget build(BuildContext context) => IgnorePointer(
+        ignoring: false,
+        child: ColoredBox(
+          color: const Color(0xCC2C2418),
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 40),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    '墨灵',
+                    style: TextStyle(
+                      color: Color(0xFFF5E6D0),
+                      fontSize: 42,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 8,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  const Text(
+                    '点击开始书写，然后在纸上落笔',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Color(0xFFD4C4A8),
+                      fontSize: 18,
+                      height: 1.5,
+                    ),
+                  ),
+                  const SizedBox(height: 40),
+                  SizedBox(
+                    width: 180,
+                    height: 52,
+                    child: ElevatedButton(
+                      onPressed: onStart,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF8B7355),
+                        foregroundColor: const Color(0xFFF5E6D0),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(26),
+                        ),
+                        elevation: 4,
+                      ),
+                      child: const Text(
+                        '开始书写',
+                        style: TextStyle(fontSize: 18, letterSpacing: 4),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 32),
+                  Text(
+                    '用手指在屏幕上书写，墨灵会感应你的笔迹',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: const Color(0xFFB0A088).withValues(alpha: 0.7),
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+class _MenuButton extends StatelessWidget {
+  const _MenuButton({required this.onClear, required this.onHelp});
+
+  final VoidCallback onClear;
+  final VoidCallback onHelp;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<String>(
+        icon: const Icon(
+          Icons.menu_rounded,
+          color: Color(0xFF3A3024),
+          size: 28,
+        ),
+        color: const Color(0xFFF5E6D0),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        elevation: 4,
+        onSelected: (value) {
+          switch (value) {
+            case 'clear':
+              onClear();
+            case 'help':
+              onHelp();
+          }
+        },
+        itemBuilder: (context) => [
+          const PopupMenuItem(
+            value: 'clear',
+            child: ListTile(
+              leading: Icon(Icons.delete_outline, color: Color(0xFF6B5B45)),
+              title: Text('清空本页',
+                  style: TextStyle(color: Color(0xFF3A3024))),
+              dense: true,
+            ),
+          ),
+          const PopupMenuItem(
+            value: 'help',
+            child: ListTile(
+              leading: Icon(Icons.info_outline, color: Color(0xFF6B5B45)),
+              title: Text('显示操作说明',
+                  style: TextStyle(color: Color(0xFF3A3024))),
+              dense: true,
+            ),
+          ),
+        ],
+      );
 }
 
 class _BreathLayer extends StatelessWidget {
