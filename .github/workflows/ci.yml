@@ -38,14 +38,19 @@ jobs:
         working-directory: app
       - run: flutter build apk --debug --dart-define=MOLING_SCENARIO=normal
         working-directory: app
-      - name: Rename APK
+      - name: Rename APK and compute SHA-256
         run: |
           cp app/build/app/outputs/flutter-apk/app-debug.apk \
             moling-0.1.0+2-normal-debug.apk
+          sha256sum moling-0.1.0+2-normal-debug.apk \
+            > moling-0.1.0+2-normal-debug.apk.sha256
+          cat moling-0.1.0+2-normal-debug.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: moling-normal-debug-${{ github.sha }}
-          path: moling-0.1.0+2-normal-debug.apk
+          path: |
+            moling-0.1.0+2-normal-debug.apk
+            moling-0.1.0+2-normal-debug.apk.sha256
 
   build-android-interrupt:
     runs-on: ubuntu-latest
@@ -60,14 +65,19 @@ jobs:
         working-directory: app
       - run: flutter build apk --debug --dart-define=MOLING_SCENARIO=interrupt
         working-directory: app
-      - name: Rename APK
+      - name: Rename APK and compute SHA-256
         run: |
           cp app/build/app/outputs/flutter-apk/app-debug.apk \
             moling-0.1.0+2-interrupt-debug.apk
+          sha256sum moling-0.1.0+2-interrupt-debug.apk \
+            > moling-0.1.0+2-interrupt-debug.apk.sha256
+          cat moling-0.1.0+2-interrupt-debug.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: moling-interrupt-debug-${{ github.sha }}
-          path: moling-0.1.0+2-interrupt-debug.apk
+          path: |
+            moling-0.1.0+2-interrupt-debug.apk
+            moling-0.1.0+2-interrupt-debug.apk.sha256
 
   build-android-memory:
     runs-on: ubuntu-latest
@@ -82,14 +92,19 @@ jobs:
         working-directory: app
       - run: flutter build apk --debug --dart-define=MOLING_SCENARIO=memory
         working-directory: app
-      - name: Rename APK
+      - name: Rename APK and compute SHA-256
         run: |
           cp app/build/app/outputs/flutter-apk/app-debug.apk \
             moling-0.1.0+2-memory-debug.apk
+          sha256sum moling-0.1.0+2-memory-debug.apk \
+            > moling-0.1.0+2-memory-debug.apk.sha256
+          cat moling-0.1.0+2-memory-debug.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: moling-memory-debug-${{ github.sha }}
-          path: moling-0.1.0+2-memory-debug.apk
+          path: |
+            moling-0.1.0+2-memory-debug.apk
+            moling-0.1.0+2-memory-debug.apk.sha256
 
   build-ios:
     runs-on: macos-latest
