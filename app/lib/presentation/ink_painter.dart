@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:moling_app/core/ink_engine/ink_sample.dart';
 import 'package:moling_app/core/models/stroke.dart';
+import 'package:moling_app/presentation/moling_theme.dart';
 
 /// 书写墨迹绘制器。
 ///
@@ -31,8 +32,8 @@ class InkPainter extends CustomPainter {
   /// 实时笔迹的近似宽度（落笔完成前尚无算好的宽度）。
   static const double _liveWidth = 4;
 
-  /// 墨迹颜色。
-  static const Color _inkColor = Color(0xFF1A1A1A);
+  /// 墨迹颜色：松烟墨（近黑带暖褐，见 [MoLingTheme.userInk]）。
+  static const Color _inkColor = MoLingTheme.userInk;
 
   @override
   void paint(Canvas canvas, Size size) {

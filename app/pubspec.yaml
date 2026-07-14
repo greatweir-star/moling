@@ -27,6 +27,9 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   fonts:
+    - family: MoLingXingshu
+      fonts:
+        - asset: assets/fonts/LongCang-Regular.ttf
     - family: MoLingCursive
       fonts:
         - asset: assets/fonts/MaShanZheng-Regular.ttf

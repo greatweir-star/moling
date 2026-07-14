@@ -12,7 +12,8 @@
 | hanzi-writer-data（medians） | 中文笔顺主通道 | **Arphic PL** | https://github.com/chanind/hanzi-writer-data（衍生自 Make Me a Hanzi） | 仅子集化 JSON（<8MB），不提交全量 |
 | Dancing Script | 西文手写体通道 | **OFL-1.1** | https://fonts.google.com/specimen/Dancing+Script | 仅 .ttf，路径注入 `assets/fonts/` |
 | 霞鹜文楷 LXGW WenKai | 中文 outline 兜底（备用） | **OFL-1.1** | https://github.com/lxgw/LxgwWenKai | 仅 .ttf，路径注入 `assets/fonts/` |
-| 马善政行楷 Ma Shan Zheng | **中文行书主字体**（模型回复 + UI） | **OFL-1.1** | https://fonts.google.com/specimen/Ma+Shan+Zheng | 仅 .ttf，路径注入 `assets/fonts/` |
+| 马善政行楷 Ma Shan Zheng | 中文行楷（回复备选） | **OFL-1.1** | https://fonts.google.com/specimen/Ma+Shan+Zheng | 仅 .ttf，路径注入 `assets/fonts/` |
+| 龙藏体 Long Cang | **中文行书主字体**（精灵回复，2026-07-14 起） | **OFL-1.1** | https://fonts.google.com/specimen/Long+Cang ；许可证 `docs/legal/OFL-LongCang.txt` | 仅 .ttf，路径注入 `assets/fonts/` |
 | 演示春风楷 | 中文缺字 outline 兜底 | **免费商用**（需归档官方授权页） | 站酷/官方下载页（待补 URL） | 仅 .ttf，路径注入 `assets/fonts/` |
 | 沐瑶软笔手写体 | 中文缺字 outline 兜底 | **免费商用**（需归档官方授权页） | 字体天下/官方下载页（待补 URL） | 仅 .ttf，路径注入 `assets/fonts/` |
 
@@ -36,6 +37,7 @@
 ```
 墨灵（MoLing）使用的字体与笔顺数据及其授权如下：
 - 中文笔顺数据：基于 hanzi-writer-data，字形授权 Arphic PL。
+- Long Cang（龙藏体行书）：SIL OFL-1.1。
 - Ma Shan Zheng（马善政行楷）：SIL OFL-1.1。
 - Dancing Script：SCRIPT（作者 Robert Leuschke），OFL-1.1。
 - 霞鹜文楷（LXGW WenKai）：OFL-1.1。

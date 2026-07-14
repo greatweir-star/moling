@@ -89,9 +89,10 @@ class PaperSessionController extends SessionNotifier {
   final SessionStateMachine _sm;
 
   static const ScriptLayoutOptions _defaultReplyOptions = ScriptLayoutOptions(
+    // 行书（LongCang）连笔在小字号下骨架追踪易糊，32px 起观感明显改善。
     maxWidth: 360,
-    fontSize: 26,
-    lineHeight: 38,
+    fontSize: 32,
+    lineHeight: 46,
   );
 
   static const Duration _tick = Duration(milliseconds: 16);

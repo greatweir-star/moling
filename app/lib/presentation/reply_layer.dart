@@ -8,8 +8,12 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 import 'package:moling_app/core/models/spirit_stroke.dart';
+import 'package:moling_app/presentation/moling_theme.dart';
 
 /// 精灵逐笔回复绘制器。
+///
+/// 灵墨双层绘制：底层为柔光晕（[glowColor] + blur），上层为灵墨本体，
+/// 让回应看起来像「另一个存在」写下的发着微光的字；淡出时两层同步隐去。
 class ReplyLayer extends CustomPainter {
   /// 创建回复绘制器。
   ReplyLayer({
@@ -17,7 +21,8 @@ class ReplyLayer extends CustomPainter {
     required this.progress,
     required this.opacity,
     this.origin = ui.Offset.zero,
-    this.inkColor = const ui.Color(0xFF3A4A6B),
+    this.inkColor = MoLingTheme.spiritInk,
+    this.glowColor = MoLingTheme.spiritGlow,
   }) : super(repaint: Listenable.merge([progress, opacity]));
 
   /// 已合成的回复笔画（同一列表实例，逐句追加）。
@@ -35,11 +40,23 @@ class ReplyLayer extends CustomPainter {
   /// 精灵墨迹颜色。
   final ui.Color inkColor;
 
+  /// 灵墨辉光颜色（底层柔光）。
+  final ui.Color glowColor;
+
   @override
   void paint(ui.Canvas canvas, ui.Size size) {
     if (strokes.isEmpty || opacity.value <= 0) return;
     canvas.save();
     canvas.translate(origin.dx, origin.dy);
+    // 底层：灵墨辉光（更宽 + blur），随整体透明度淡出。
+    // 辉光要「隐约有光」而非盖过字形：小字号下过强的光晕会吞掉笔画。
+    final glow = ui.Paint()
+      ..color = glowColor.withValues(alpha: 0.20 * opacity.value)
+      ..style = ui.PaintingStyle.stroke
+      ..strokeCap = ui.StrokeCap.round
+      ..strokeJoin = ui.StrokeJoin.round
+      ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 2);
+    // 上层：灵墨本体。
     final paint = ui.Paint()
       ..color = inkColor.withValues(alpha: opacity.value)
       ..style = ui.PaintingStyle.stroke
@@ -50,6 +67,7 @@ class ReplyLayer extends CustomPainter {
     for (var i = 0; i < strokes.length; i++) {
       if (i > head) break;
       final reveal = i < head ? 1.0 : frac;
+      _drawStroke(canvas, glow, strokes[i], reveal, widthScale: 1.5);
       _drawStroke(canvas, paint, strokes[i], reveal);
     }
     canvas.restore();
@@ -59,13 +77,18 @@ class ReplyLayer extends CustomPainter {
     ui.Canvas canvas,
     ui.Paint paint,
     SpiritStroke stroke,
-    double reveal,
-  ) {
+    double reveal, {
+    double widthScale = 1,
+  }) {
     final pts = stroke.points;
-    paint.strokeWidth = stroke.width;
+    paint.strokeWidth = stroke.width * widthScale;
     if (pts.length == 1) {
       final p = pts.first;
-      canvas.drawCircle(ui.Offset(p.x, p.y), stroke.width / 2, paint);
+      canvas.drawCircle(
+        ui.Offset(p.x, p.y),
+        stroke.width * widthScale / 2,
+        paint,
+      );
       return;
     }
     var drawn = 0.0;
@@ -108,5 +131,6 @@ class ReplyLayer extends CustomPainter {
       progress != old.progress ||
       opacity != old.opacity ||
       origin != old.origin ||
-      inkColor != old.inkColor;
+      inkColor != old.inkColor ||
+      glowColor != old.glowColor;
 }

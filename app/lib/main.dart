@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:moling_app/presentation/moling_theme.dart';
 import 'package:moling_app/presentation/paper_screen.dart';
 
 void main() {
@@ -22,7 +23,11 @@ class MolingApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.brown),
+        // 种子色取灵墨靛紫：Material 组件（菜单、水波纹等）
+        // 与精灵灵墨同一色系，整体更「有灵」。
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: MoLingTheme.spiritInk,
+        ),
         fontFamily: 'LXGW',
       ),
       home: const PaperScreen(),

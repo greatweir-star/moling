@@ -13,9 +13,10 @@ class OutlineScriptEngine implements ScriptEngine {
   const OutlineScriptEngine();
 
   String _fontFor(String char) {
-    // 回应中文字体使用已打包的 MaShanZheng-Regular.ttf（MoLingCursive），
-    // 提供更有仿古感的行书笔意；西文/数字/标点走手写体。
-    return classify(char) == ScriptType.cjk ? 'MoLingCursive' : 'DancingScript';
+    // 回应中文字体使用龙藏体（LongCang-Regular.ttf，MoLingXingshu）：
+    // 真正的行书连笔，仿古感强于此前的马善政行楷（MoLingCursive 保留备选）；
+    // 西文/数字/标点走 Dancing Script 手写体。
+    return classify(char) == ScriptType.cjk ? 'MoLingXingshu' : 'DancingScript';
   }
 
   /// 渲染单个字形（缺失时按 [fallback] 决定占位框或跳过）。
