@@ -45,3 +45,6 @@ spike/*/.flutter-plugins-dependencies
 # Generated local media from manual QA
 qa-recordings/
 screenshots/
+
+# 构建证据：APK 二进制不入库（约 180MB/个），只入 .sha256 校验和
+app/build-evidence/apk/*.apk
