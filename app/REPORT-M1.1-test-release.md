@@ -104,37 +104,53 @@ exit 0
 
 以上为 Codex 在当前工作区的独立复跑；构建、CI 和真机证据仍未执行。
 
-## 5. 构建产物
+## 5. 构建产物（2026-07-14 更新：Android 三场景本机构建成功）
 
-| 产物 | 状态 | 原因 |
+| 产物 | 状态 | 说明 |
 |---|---|---|
-| moling-0.1.0+2-normal-debug.apk | 未生成 | 无 Android SDK |
-| moling-0.1.0+2-interrupt-debug.apk | 未生成 | 无 Android SDK |
-| moling-0.1.0+2-memory-debug.apk | 未生成 | 无 Android SDK |
-| moling-0.1.0+2-ios-unsigned.zip | 未生成 | Xcode 不完整、无 CocoaPods |
+| moling-0.1.0+2-normal-debug.apk | ✅ 已生成 | 170,061,561 B，SHA-256 见证据 README |
+| moling-0.1.0+2-interrupt-debug.apk | ✅ 已生成 | 187,574,761 B，SHA-256 见证据 README |
+| moling-0.1.0+2-memory-debug.apk | ✅ 已生成 | 187,574,761 B，SHA-256 见证据 README |
+| moling-0.1.0+2-ios-unsigned.zip | ❌ 未生成 | Xcode 不完整、无 CocoaPods |
 
-`flutter doctor` 输出：
-```
-[✗] Android toolchain: Unable to locate Android SDK.
-[!] Xcode: installation is incomplete.
-    ✗ CocoaPods not installed.
-```
+构建环境：OpenJDK 17（Homebrew）+ Android SDK（`~/.local/android-sdk`），
+与 `app/build-evidence/README.md` 既有 APK 启动证据同环境。三个 APK 的
+完整 SHA-256、大小与构建输出（verbatim）见
+`app/build-evidence/apk/README.md`；APK 二进制不入 git，`.sha256` 入库。
 
 ## 6. 真机证据
 
 无移动设备可用。Android/iOS/iPad 真机测试均未执行。
 
-## 7. 已知问题
+## 7. 已知问题（2026-07-14 更新）
 
-| 级别 | 问题 |
-|---|---|
-| P1 | Android/iOS 构建需 CI 或构建机补做 |
-| P1 | 真机手测和录屏待设备到位 |
-| P2 | E03-empty 仍需替换为真实“空后续句合成结果”时序测试 |
-| P2 | ScenarioOracleClient 需补 controller/repository 跨轮端到端验收 |
-| P2 | CI 需补三个 APK 的 SHA-256 sidecar artifact |
-| P2 | 中文 outline 兜底观感（ADR-001） |
-| P2 | 无真实模型和服务端联调 |
+| 级别 | 问题 | 状态 |
+|---|---|---|
+| P1 | ~~Android 构建需 CI 或构建机补做~~ | ✅ 已关闭：三场景 debug APK 本机构建成功 + SHA-256 |
+| P1 | iOS 构建需 Xcode/CocoaPods 环境或 CI | 未关闭 |
+| P1 | 真机手测和录屏待设备到位 | 未关闭 |
+| P2 | ~~E03-empty 仍需替换为真实“空后续句合成结果”时序测试~~ | ✅ 已关闭：E03-empty-mid/tail/interrupt 三条（受控引擎真实返回空 strokes） |
+| P2 | ~~ScenarioOracleClient 需补 controller/repository 跨轮端到端验收~~ | ✅ 已关闭：memory 跨轮集成 2 条（命中断言 page.id 一致 + 未命中降级） |
+| P2 | ~~CI 需补三个 APK 的 SHA-256 sidecar artifact~~ | ✅ 已关闭：ci.yml 三个 job 生成并上传 .sha256 |
+| P2 | 中文 outline 兜底观感（ADR-001） | 推进中：T0.1 返工已完成（坐标系/排版/缺字显式化/逐句 SVG），待总架构师 5 句人工核对后关闭 ADR-001 |
+| P2 | 无真实模型和服务端联调 | 部分推进：DeepSeek 直连已接入（2026-07-13），服务端代理未建 |
+
+### 2026-07-14 复跑（verbatim）
+
+```text
+flutter analyze
+No issues found!
+exit 0
+
+flutter test test/presentation/session_controller_test.dart --concurrency=1
+02:27 +28: All tests passed!
+
+flutter test --concurrency=1
+02:42 +212: All tests passed!
+
+dart tools/check_core_imports.dart
+No Flutter imports found in core/.
+```
 
 ## 8. 发布建议
 

@@ -78,12 +78,17 @@ exit 0
 - `app/REPORT-M1.1-test-release.md`
 - 本阶段代码、测试和文档随当前阶段 Git 提交一起保存；不合并 `main`。
 
-## 6. 已知问题
+## 6. 已知问题（2026-07-14 更新）
 
-- Android/iOS 构建需 CI 或真机环境补做
-- E03-empty 需补真实空后续句合成结果的受控时序测试
-- memory 场景需补 controller/repository 跨轮端到端测试
-- 中文走 outline 兜底观感（ADR-001 P2 未关闭）
+- ~~Android 构建需 CI 或真机环境补做~~ → 已关闭：normal/interrupt/memory 三场景
+  debug APK 本机构建成功 + SHA-256（`app/build-evidence/apk/README.md`）；
+  iOS 构建与真机证据仍缺
+- ~~E03-empty 需补真实空后续句合成结果的受控时序测试~~ → 已关闭：
+  `_EmptySentenceMarkerEngine` 真实返回空 strokes，E03-empty-mid/tail/interrupt
+  三条时序测试全绿
+- ~~memory 场景需补 controller/repository 跨轮端到端测试~~ → 已关闭：
+  同一 ScenarioOracleClient 实例跨两轮，次轮命中断言 `page.id` 与首轮归档页一致
+- 中文走 outline 兜底观感（ADR-001 P2 未关闭；T0.1 返工已完成待人工核对）
 
 ## 7. 合并建议
 
