@@ -1,6 +1,7 @@
 /// 纸张主画布与六层整合。
 library;
 
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -54,6 +55,8 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
   late final AnimationController _breath;
   bool _showGuide = true;
 
+  Timer? _drinkTimer;
+
   @override
   void initState() {
     super.initState();
@@ -75,11 +78,28 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
   }
 
   void _onControllerChanged() {
+    final previous = _state.value;
     _state.value = _controller.state;
+    // 进入饮墨态时：保持 InkLayer 始终可见（不随 opacity 渐隐），
+    // 用 Timer 延迟触发 onDrinkStageDone 过渡到 thinking 态。
+    if (_controller.state == SessionState.drinking &&
+        previous != SessionState.drinking) {
+      _drinkTimer?.cancel();
+      _drinkTimer = Timer(const Duration(milliseconds: 1100), () {
+        _controller.onDrinkStageDone();
+      });
+    }
+    // 退出饮墨态（用户落笔取消、超时等）时取消待发 Timer。
+    if (previous == SessionState.drinking &&
+        _controller.state != SessionState.drinking) {
+      _drinkTimer?.cancel();
+      _drinkTimer = null;
+    }
   }
 
   @override
   void dispose() {
+    _drinkTimer?.cancel();
     _breath.dispose();
     _controller.dispose();
     _progress.dispose();
@@ -102,19 +122,9 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
         body: Stack(
           children: [
             const _PaperBackground(),
-            ListenableBuilder(
-              listenable: _state,
-              builder: (context, _) => AnimatedOpacity(
-                duration: const Duration(milliseconds: 1100),
-                opacity: _controller.state == SessionState.drinking ? 0 : 1,
-                onEnd: () {
-                  if (_controller.state == SessionState.drinking) {
-                    _controller.onDrinkStageDone();
-                  }
-                },
-                child: InkLayer(key: _inkKey),
-              ),
-            ),
+            // 手写笔迹层：始终保持可见，饮墨时不渐隐。
+            // 饮墨 → thinking 的过渡由 _drinkTimer 在 _onControllerChanged 中触发。
+            InkLayer(key: _inkKey),
             ListenableBuilder(
               listenable: _state,
               builder: (context, _) => _BreathLayer(

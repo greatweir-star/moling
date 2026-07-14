@@ -828,6 +828,8 @@ void main() {
       await Future<void>.delayed(_idleWait);
       controller.onDrinkStageDone();
       await _pumpUntil(() => controller.state == SessionState.lingering);
+      // 等待异步归档落盘。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
 
       final catalog = await repo.catalog(10);
       expect(catalog.length, 1);
@@ -959,6 +961,8 @@ void main() {
       controller.onDrinkStageDone();
 
       await _pumpUntil(() => controller.state == SessionState.lingering);
+      // 等待异步归档落盘。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final page = await _firstPage(repo, 10);
       expect(page, isNotNull);
       // 三句都已进入 visible 并归档（主通道只有首句文本，验证 spirit 标记）。

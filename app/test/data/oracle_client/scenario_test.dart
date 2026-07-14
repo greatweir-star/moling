@@ -30,11 +30,11 @@ void main() {
     test('normal 场景始终返回一句回复 + Transcript + Done', () async {
       final client = ScenarioOracleClient(scenario: 'normal');
       final e1 = await _collect(_commit(client));
-      expect(e1.whereType<InkEvent>().single.text, '我听见你了。');
+      expect(e1.whereType<InkEvent>().single.text, '请先配置 AI 密钥以获取智能回复');
       expect(e1.whereType<TranscriptEvent>().single.text, contains('暂未接入'));
       expect(e1.whereType<DoneEvent>(), hasLength(1));
       final e2 = await _collect(_commit(client));
-      expect(e2.whereType<InkEvent>().single.text, '我听见你了。');
+      expect(e2.whereType<InkEvent>().single.text, '请先配置 AI 密钥以获取智能回复');
     });
 
     test('interrupt 场景始终返回三句 A/B/C', () async {
@@ -70,7 +70,7 @@ void main() {
     test('unknown 场景回退默认 normal', () async {
       final client = ScenarioOracleClient(scenario: 'unknown');
       final events = await _collect(_commit(client));
-      expect(events.whereType<InkEvent>().single.text, '我听见你了。');
+      expect(events.whereType<InkEvent>().single.text, '请先配置 AI 密钥以获取智能回复');
     });
   });
 }

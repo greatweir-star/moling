@@ -40,7 +40,7 @@ List<OracleEvent> _defaultFactory(String scenario, int callCount) =>
       ],
       'error' => const [ErrorEvent(code: '500', reason: '服务暂不可用')],
       _ => const [
-        InkEvent(text: '我听见你了。', lang: 'zh'),
+        InkEvent(text: '请先配置 AI 密钥以获取智能回复', lang: 'zh'),
         TranscriptEvent(text: '本页文字暂未接入真实识别'),
         DoneEvent(usage: 0, pagesLeft: 100),
       ],
