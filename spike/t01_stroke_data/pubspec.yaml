@@ -1,10 +1,13 @@
 name: t01_stroke_data
 description: 中文笔顺数据驱动手写合成（M0 T0.1）
-version: 0.1.0
+version: 0.2.0
 publish_to: none
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  characters: ^1.3.0
 
 dev_dependencies:
   test: ^1.25.0
