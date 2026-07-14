@@ -3,6 +3,10 @@
 /// 用 Fake 实现覆盖「书写 → 饮墨 → 流式回复 → 逐笔 → 淡出前归档 → 记忆唤回」
 /// 的完整闭环，断言行为而不依赖 Flutter 绑定。控制器本身只依赖 core / data
 /// 层与 `dart:async`，因此可直接在 `flutter test` 下以纯 Dart 运行。
+///
+/// 库级超时 3 分钟：本文件用真实 Timer 驱动（idle 2800ms + 16ms 写笔 tick），
+/// 系统高负载下 tick 合并会拉长长链路用例；默认 30s 会伪超时。
+@Timeout(Duration(minutes: 3))
 library;
 
 import 'dart:async';
@@ -18,13 +22,18 @@ import 'package:moling_app/core/page_raster/page_raster.dart';
 import 'package:moling_app/core/script_engine/script_engine.dart';
 import 'package:moling_app/data/memory_repo/memory_repo.dart';
 import 'package:moling_app/data/oracle_client/oracle_client.dart';
+import 'package:moling_app/data/oracle_client/scenario_oracle_client.dart';
 import 'package:moling_app/presentation/rendering/m1_script_engine_factory.dart';
 import 'package:moling_app/presentation/session_controller.dart';
 
 /// 等待条件成立，超时则停止轮询（真实 Timer 推进，单测允许数秒）。
+///
+/// 默认超时 45s：写笔定时器（16ms periodic Timer）在系统高负载下
+/// tick 会被合并延迟，三句长链路的书写时间可能远超空载值；
+/// 20s 在整仓串行 + 负载场景下会伪超时（2026-07-14 flake 复盘）。
 Future<void> _pumpUntil(
   bool Function() predicate, {
-  Duration timeout = const Duration(seconds: 20),
+  Duration timeout = const Duration(seconds: 45),
   Duration step = const Duration(milliseconds: 50),
 }) async {
   final deadline = DateTime.now().add(timeout);
@@ -36,7 +45,7 @@ Future<void> _pumpUntil(
 /// 等待异步条件成立（如记忆归档落盘），超时则停止轮询。
 Future<void> _pumpUntilAsync(
   Future<bool> Function() predicate, {
-  Duration timeout = const Duration(seconds: 20),
+  Duration timeout = const Duration(seconds: 45),
   Duration step = const Duration(milliseconds: 50),
 }) async {
   final deadline = DateTime.now().add(timeout);
@@ -45,8 +54,15 @@ Future<void> _pumpUntilAsync(
   }
 }
 
-/// 等待 idle 超时（状态机常量 2800ms）触发饮墨所需的最小延时。
-const _idleWait = Duration(milliseconds: 3100);
+/// 等待 idle 超时（状态机常量 2800ms 真实 Timer）触发饮墨。
+///
+/// 不用固定延时：系统高负载下 Timer 可能迟发，固定延时会让随后的
+/// `onDrinkStageDone()` 在 listening 态被状态机吞掉、整条测试挂死在
+/// 20s 轮询超时上（2026-07-14 整仓串行随机 flake 的根因）。
+Future<void> _waitDrinking(PaperSessionController c) => _pumpUntil(
+      () => c.state == SessionState.drinking,
+      timeout: const Duration(seconds: 15),
+    );
 
 /// 默认闭环事件序列：一句回复 + 转写 + 结束。
 const _mockLoop = MockOracleClient(
@@ -328,6 +344,63 @@ PaperSessionController _buildMarkerController({
   memoryRepository: repo,
 );
 
+/// 空句合成引擎：对 [emptyFor] 中的句子真实返回**空 strokes** 的
+/// [ScriptResult]（走引擎真实空结果分支），其余句子委托标记引擎。
+///
+/// 用于 M1.1-R1 P1-B：验证空后续句必须按 job/边界处理，
+/// 不能用 `_stagedStrokes.isEmpty` 代表"没有 staged"。
+class _EmptySentenceMarkerEngine implements ScriptEngine {
+  _EmptySentenceMarkerEngine({required this.emptyFor});
+
+  /// 返回空合成结果的句子集合。
+  final Set<String> emptyFor;
+
+  final _MarkerScriptEngine _inner = _MarkerScriptEngine();
+
+  static const _emptyResult = ScriptResult(
+    strokes: [],
+    bounds: ScriptBounds.empty,
+    lineBreaks: [],
+    durationHintMs: 0,
+    diagnostics: FallbackDiagnostics(
+      totalCharacters: 0,
+      hanziDataHits: 0,
+      outlineFallbacks: 0,
+      missingCharacters: [],
+      summary: 'empty sentence (test)',
+    ),
+  );
+
+  @override
+  Future<ScriptResult> synthesize(
+    String sentence,
+    ScriptLayoutOptions options, {
+    required GlyphRasterizer rasterizer,
+    FallbackPolicy fallback = FallbackPolicy.outline,
+  }) async {
+    if (emptyFor.contains(sentence)) return _emptyResult;
+    return _inner.synthesize(
+      sentence,
+      options,
+      rasterizer: rasterizer,
+      fallback: fallback,
+    );
+  }
+}
+
+PaperSessionController _buildEmptySentenceController({
+  required MemoryRepository repo,
+  required OracleClient oracle,
+  required Set<String> emptyFor,
+}) => PaperSessionController(
+  inkHandle: FakeInkLayerHandle(),
+  pageRaster: FakePageRaster(),
+  glyphRasterizer: FakeGlyphRasterizer(),
+  scriptEngine: _EmptySentenceMarkerEngine(emptyFor: emptyFor),
+  oracleClient: oracle,
+  memoryRepository: repo,
+);
+
 /// 检查笔画列表中是否包含指定坐标标记。
 bool _hasMarker(List<SpiritStroke> strokes, double x, double y) {
   for (final s in strokes) {
@@ -355,8 +428,7 @@ void main() {
       controller.handlePenDown();
       controller.handlePenUp();
 
-      // 等待 idle 超时触发饮墨。
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       expect(controller.state, SessionState.drinking);
 
       // 饮墨结束 → 思考 → 回灌缓冲事件 → 逐笔回复。
@@ -384,7 +456,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // 进入回复态（首句开始书写）。
@@ -398,6 +470,7 @@ void main() {
 
       // E03 修复后：打断路径必须归档本页（当前句 + 用户墨迹），
       // 后续尚未开始的句子已被清空，不在归档中。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final catalog = await repo.catalog(10);
       expect(catalog.length, 1);
 
@@ -412,7 +485,7 @@ void main() {
       controller.handlePenDown();
       controller.handlePenUp();
       // 同步 Mock 在饮墨阶段已把全部事件 yield 进缓冲。
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
 
       // 若缓冲丢弃了 InkReceived，回灌后只会进入 lingering 而无 reply。
       controller.onDrinkStageDone();
@@ -444,7 +517,7 @@ void main() {
       final controller = _buildController(repo: repo, oracle: _mockMemoryHint);
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // 思考态回灌 ShowEvent → 解析命中 → conjuring → 记忆页就绪。
@@ -480,7 +553,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // ShowEvent 解析命中 → conjuring → 记忆页就绪；
@@ -506,7 +579,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // 解析未命中时应发致歉回复；DoneEvent 被挂起后不应导致崩溃。
@@ -527,7 +600,7 @@ void main() {
       final controller = _buildController(repo: repo, oracle: _mockError);
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // 致歉回复会被合成出笔迹；最终淡出回到监听态，不抛异常。
@@ -551,7 +624,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // 进入 replying，首句正在绘制。
@@ -562,6 +635,8 @@ void main() {
       await _pumpUntil(() => controller.state == SessionState.listening);
 
       // 归档应只含首句，不含第二句。
+      // 归档为异步落盘，先等它落定再断言。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final catalog = await repo.catalog(10);
       expect(catalog.length, 1);
       final page = await repo.get(catalog.first.pageId);
@@ -585,7 +660,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // 等待首句开始绘制（replyStrokes 非空）。
@@ -598,6 +673,8 @@ void main() {
       await _pumpUntil(() => controller.state == SessionState.listening);
 
       // 归档只含首句，不含第二句。
+      // 归档为异步落盘，先等它落定再断言。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final catalog = await repo.catalog(10);
       expect(catalog.length, 1);
       final page = await repo.get(catalog.first.pageId);
@@ -619,7 +696,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
       await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
 
@@ -629,7 +706,8 @@ void main() {
       controller.handlePenDown(); // 幂等，不抛异常
       await _pumpUntil(() => controller.state == SessionState.listening);
 
-      // 只归档一次。
+      // 只归档一次（先等异步落盘）。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final catalog = await repo.catalog(10);
       expect(catalog.length, 1);
 
@@ -646,7 +724,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
       await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
       controller.handlePenDown();
@@ -671,7 +749,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // 等待首句开始绘制。
@@ -688,7 +766,8 @@ void main() {
       // 等待淡出完成 → listening。
       await _pumpUntil(() => controller.state == SessionState.listening);
 
-      // 归档只含首句。
+      // 归档只含首句（归档为异步落盘，先等它落定再断言）。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final catalog = await repo.catalog(10);
       expect(catalog.length, 1);
       final page = await repo.get(catalog.first.pageId);
@@ -699,9 +778,11 @@ void main() {
       final controller2 = _buildController(repo: repo, oracle: _mockLoop);
       controller2.handlePenDown();
       controller2.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller2);
       controller2.onDrinkStageDone();
       await _pumpUntil(() => controller2.state == SessionState.lingering);
+      // lingering 只代表回合结束，append 是异步 IO；等第二页真正落盘。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).length == 2);
       final catalog2 = await repo.catalog(10);
       expect(catalog2.length, 2);
       controller2.dispose();
@@ -719,7 +800,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       // 三句全部写完 → StreamDone → lingering。
@@ -761,7 +842,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       await _pumpUntil(() => controller.memoryPage != null);
@@ -785,7 +866,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
@@ -808,7 +889,7 @@ void main() {
       final before = ink.strokes.length;
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       // 饮墨中落笔取消。
       controller.handlePenDown();
       await _pumpUntil(() => controller.state == SessionState.listening);
@@ -825,7 +906,7 @@ void main() {
 
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
       await _pumpUntil(() => controller.state == SessionState.lingering);
       // 等待异步归档落盘。
@@ -848,7 +929,7 @@ void main() {
         final controller = _buildController(repo: repo, oracle: _mockLoop);
         controller.handlePenDown();
         controller.handlePenUp();
-        await Future<void>.delayed(_idleWait);
+        await _waitDrinking(controller);
         controller.onDrinkStageDone();
         await _pumpUntil(() => controller.state == SessionState.lingering);
         controller.dispose();
@@ -863,7 +944,7 @@ void main() {
 
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       await _pumpUntil(() => controller.state == SessionState.listening);
@@ -883,7 +964,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
@@ -891,6 +972,8 @@ void main() {
       controller.handlePenDown();
       await _pumpUntil(() => controller.state == SessionState.listening);
 
+      // 归档为异步落盘，先等它落定再断言。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final page = await _firstPage(repo, 10);
       expect(page, isNotNull);
       // reply 不含第二句文本。
@@ -919,7 +1002,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
       await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
       controller.handlePenDown();
@@ -929,7 +1012,8 @@ void main() {
       await engine.resolve('第二句。');
       await _pumpUntil(() => controller.state == SessionState.listening);
 
-      // 第一轮归档不含 B。
+      // 第一轮归档不含 B（先等异步落盘）。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final page1 = await _firstPage(repo, 10);
       expect(page1!.reply, isNot(contains('第二句')));
 
@@ -937,9 +1021,11 @@ void main() {
       final controller2 = _buildMarkerController(repo: repo, oracle: _mockLoop);
       controller2.handlePenDown();
       controller2.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller2);
       controller2.onDrinkStageDone();
       await _pumpUntil(() => controller2.state == SessionState.lingering);
+      // 等第二页真正落盘（newest-first 首条才是第二轮的页）。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).length == 2);
       final page2 = await _firstPage(repo, 10);
       expect(page2!.spirit ?? [], isNotEmpty);
       // B 标记不应出现在第二轮。
@@ -957,7 +1043,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
 
       await _pumpUntil(() => controller.state == SessionState.lingering);
@@ -974,23 +1060,106 @@ void main() {
       controller.dispose();
     });
 
-    test('E03-empty 空后续句不卡死：job 计数替代 strokes 判空', () async {
-      // 使用能返回空笔画的 Mock（靠 M1 引擎对特殊文本的处理，或直接用
-      // 单句 mock 验证不卡死：首句有笔画、无后续句时 fade 正常结束。）
+    test('E03-empty-mid 真实空后续句 B（A/空B/C）： '
+        '被消费不卡 replying，A/C 均写出，StreamDone 不提前', () async {
+      // P1-B：B 句由受控引擎真实返回空 strokes。B 空但 C 已 staged 时
+      // _stagedStrokes 非空，必须靠 job/边界（而非列表判空）消费 B。
       final dir = await Directory.systemTemp.createTemp('moling-test-');
       final repo = await _openRepo(dir);
-      final controller = _buildMarkerController(repo: repo, oracle: _mockLoop);
+      final controller = _buildEmptySentenceController(
+        repo: repo,
+        oracle: _mockThreeSentences,
+        emptyFor: {'句子B。'},
+      );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
+
+      // 三句（含空 B）全部消费完毕 → StreamDone → lingering，不卡 replying。
       await _pumpUntil(() => controller.state == SessionState.lingering);
-      // 不卡死即为通过。
-      expect(controller.state, SessionState.lingering);
+      expect(controller.state, SessionState.lingering,
+          reason: '空 B 未被消费会让 StreamDone 永远挂起、卡在 replying');
+
+      // visible 含 A、C 标记，B 无任何笔画（本来就空）。
+      expect(_hasMarker(controller.replyStrokes, 10, 10), isTrue);
+      expect(_hasMarker(controller.replyStrokes, 200, 200), isTrue);
+      expect(_hasMarker(controller.replyStrokes, 100, 100), isFalse);
+
+      // 归档正常落盘，spirit 含 A/C。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
+      final page = await _firstPage(repo, 10);
+      expect(page, isNotNull);
+      expect(_hasMarker(page!.spirit ?? [], 10, 10), isTrue);
+      expect(_hasMarker(page.spirit ?? [], 200, 200), isTrue);
+
       controller.dispose();
     });
 
-    test('E03 fade 前 visible 不含 B 标记', () async {
+    test('E03-empty-tail 真实空后续句 B 为最后一句（A/空B）： '
+        '边界消费后正常结束，不重复 SentenceWriteDone', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildEmptySentenceController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+        emptyFor: {'第二句。'},
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      expect(controller.state, SessionState.lingering);
+
+      // 空 B 不产生任何可见笔画；A 正常写出。
+      expect(_hasMarker(controller.replyStrokes, 10, 10), isTrue);
+
+      // lingering 后正常淡出回 listening（多余的 SentenceWriteDone 会被
+      // 状态机在 pending==0 时视为异常路径，卡住或提前翻态都会超时）。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      expect(controller.state, SessionState.listening);
+
+      controller.dispose();
+    });
+
+    test('E03-empty-interrupt 空 B 已 staged 时打断： '
+        '空 job 一并取消，只归档 A', () async {
+      // P1-B："空 B 也能被取消"分支：打断时 staged 的空 job/边界必须
+      // 与非空句一样被清空，不得残留 job 计数导致 StreamDone 判定错误。
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildEmptySentenceController(
+        repo: repo,
+        oracle: _mockTwoSentences,
+        emptyFor: {'第二句。'},
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+
+      // 首句开始绘制后立即打断（此时空 B 多半已 staged——同步 mock +
+      // 空句合成为即时返回）。
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      expect(controller.state, SessionState.listening);
+
+      // 只归档一页，reply 只含第一句（先等异步落盘）。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
+      final catalog = await repo.catalog(10);
+      expect(catalog.length, 1);
+      final page = await repo.get(catalog.first.pageId);
+      expect(page!.reply, contains('第一句'));
+      expect(page.reply, isNot(contains('第二句')));
+
+      controller.dispose();
+    });
+
+    test('E03-fade-visible fade 前 visible 不含 B 标记', () async {
       final dir = await Directory.systemTemp.createTemp('moling-test-');
       final repo = await _openRepo(dir);
       final controller = _buildMarkerController(
@@ -999,7 +1168,7 @@ void main() {
       );
       controller.handlePenDown();
       controller.handlePenUp();
-      await Future<void>.delayed(_idleWait);
+      await _waitDrinking(controller);
       controller.onDrinkStageDone();
       await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
       controller.handlePenDown();
@@ -1008,6 +1177,95 @@ void main() {
       expect(_hasMarker(controller.replyStrokes, 100, 100), isFalse);
       expect(_hasMarker(controller.replyStrokes, 10, 10), isTrue);
       await _pumpUntil(() => controller.state == SessionState.listening);
+      controller.dispose();
+    });
+  });
+
+  group('M1.1-R1 memory 跨轮集成（ScenarioOracleClient → controller → repo）', () {
+    test('memory 场景两轮：首轮归档，次轮 ShowEvent 命中首轮页并浮现', () async {
+      // M1.1-R1 P1-D：只测 ScenarioOracleClient 的事件列表不算通过，
+      // 必须由同一实例驱动真实 controller/repository 跨轮闭环。
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final oracle = ScenarioOracleClient(scenario: 'memory');
+      final controller = _buildController(repo: repo, oracle: oracle);
+
+      // —— 第一轮：书写 → 回复「昨天的雨下了一整天」→ 归档 ——
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      expect(oracle.callCount, 1);
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
+      final page1 = await _firstPage(repo, 10);
+      expect(page1, isNotNull);
+      expect(page1!.transcript, contains('昨天的雨'));
+
+      // 余韵中落笔 → 淡出 → 回到 listening，开始第二轮。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+
+      // —— 第二轮：同一 oracle 实例第二次 commit → ShowEvent + DoneEvent ——
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+
+      // hint「昨天的雨」检索命中第一轮归档页 → conjuring → 记忆页浮现。
+      await _pumpUntil(() => controller.memoryPage != null);
+      expect(oracle.callCount, 2);
+      expect(controller.memoryPage, isNotNull);
+      expect(controller.memoryPage!.transcript, contains('昨天的雨'));
+      expect(controller.memoryPage!.id, page1.id,
+          reason: '次轮浮现的必须正是首轮归档的那一页');
+
+      controller.onMemoryConjureDone();
+      await _pumpUntil(() => controller.state == SessionState.memoryShown);
+      expect(controller.state, SessionState.memoryShown);
+      expect(controller.memoryPage, isNotNull);
+
+      controller.dispose();
+    });
+
+    test('memory 场景次轮未命中（空仓库）：致歉降级，不崩溃', () async {
+      // 跨轮但首轮归档被清空的降级路径：次轮 ShowEvent 检索不到任何页，
+      // 走 EmitExcuse 致歉回复并最终回到 listening。
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final oracle = ScenarioOracleClient(scenario: 'memory');
+      final controller = _buildController(repo: repo, oracle: oracle);
+
+      // 第一轮正常归档。
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
+
+      // 清空仓库，制造次轮未命中。
+      final catalog = await repo.catalog(10);
+      for (final item in catalog) {
+        await repo.delete(item.pageId);
+      }
+
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+
+      // 第二轮：ShowEvent 未命中 → 致歉回复 → listening。
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+
+      await _pumpUntil(() => controller.replyStrokes.isNotEmpty);
+      expect(controller.replyStrokes, isNotEmpty);
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      expect(controller.state, SessionState.listening);
+      expect(controller.memoryPage, isNull);
+      expect(oracle.callCount, 2);
+
       controller.dispose();
     });
   });
