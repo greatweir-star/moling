@@ -390,7 +390,7 @@ void main() {
       expect(sm.state, SessionState.replying);
       final stop = sm.send(const SentenceWriteDone());
       expect(sm.state, SessionState.fadingReply);
-      expect(stop, [isA<StartFadeReplyAnimation>()]);
+      expect(stop, [isA<ArchiveTurn>(), isA<StartFadeReplyAnimation>()]);
     });
 
     test('drinking 中落笔取消，回到 listening', () {
@@ -452,7 +452,7 @@ void main() {
       sm.send(const PenContact()); // 置 stopAfterCurrent
       final cmds = sm.send(const SentenceWriteDone());
       expect(sm.state, SessionState.fadingReply);
-      expect(cmds, [isA<StartFadeReplyAnimation>()]);
+      expect(cmds, [isA<ArchiveTurn>(), isA<StartFadeReplyAnimation>()]);
     });
 
     test('replying 中 StreamDone 但仍有未写句子：停留 replying，无命令', () {

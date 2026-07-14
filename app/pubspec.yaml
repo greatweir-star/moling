@@ -1,7 +1,7 @@
 name: moling_app
 description: 墨灵（MoLing）手写日记与纸间精灵 App
 publish_to: none
-version: 0.1.0+1
+version: 0.1.0+2
 
 environment:
   sdk: ^3.12.2
@@ -26,5 +26,16 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: MoLingXingshu
+      fonts:
+        - asset: assets/fonts/LongCang-Regular.ttf
+    - family: MoLingCursive
+      fonts:
+        - asset: assets/fonts/MaShanZheng-Regular.ttf
+    - family: LXGW
+      fonts:
+        - asset: assets/fonts/LXGWWenKai-Regular.ttf
   assets:
     - assets/fonts/
+    - assets/background_b.png
