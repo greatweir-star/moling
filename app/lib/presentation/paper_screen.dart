@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:moling_app/core/models/session_state.dart';
+import 'package:moling_app/core/models/spirit_stroke.dart';
 import 'package:moling_app/core/models/stroke.dart';
 import 'package:moling_app/data/memory_repo/memory_repo.dart';
 import 'package:moling_app/di.dart';
@@ -122,10 +123,19 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
   Widget build(BuildContext context) {
     return Listener(
       onPointerDown: (_) {
-        if (!_showGuide) _controller.handlePenDown();
+        if (_showGuide) return;
+        // 记忆页浮现时，任意触碰即合上旧页回到当前页（否则只能等
+        // 120s 超时，测试版反馈为"卡住"）。
+        if (_controller.state == SessionState.memoryShown) {
+          _controller.onMemoryDismissed();
+          return;
+        }
+        _controller.handlePenDown();
       },
       onPointerUp: (_) {
-        if (!_showGuide) _controller.handlePenUp();
+        if (_showGuide) return;
+        if (_controller.state == SessionState.memoryShown) return;
+        _controller.handlePenUp();
       },
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -173,7 +183,7 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
                 if (page == null) return const SizedBox.shrink();
                 return IgnorePointer(
                   child: CustomPaint(
-                    painter: _MemoryPainter(page.strokes),
+                    painter: _MemoryPainter(page.strokes, page.spirit),
                     size: Size.infinite,
                   ),
                 );
@@ -470,12 +480,19 @@ class _BreathDot extends StatelessWidget {
 }
 
 class _MemoryPainter extends CustomPainter {
-  const _MemoryPainter(this.strokes);
+  const _MemoryPainter(this.strokes, this.spirit);
 
   final List<Stroke> strokes;
 
+  /// 该页归档的灵墨回应（与 ReplyLayer 相同的排版原点平移）。
+  final List<SpiritStroke>? spirit;
+
+  /// 灵墨回应在页面上的排版原点（与 ReplyLayer.origin 一致）。
+  static const ui.Offset _spiritOrigin = ui.Offset(28, 110);
+
   @override
   void paint(Canvas canvas, Size size) {
+    // 旧页用户字迹：褪色的墨。
     final paint = Paint()
       ..color = MoLingTheme.memoryInk
       ..style = PaintingStyle.stroke
@@ -493,10 +510,41 @@ class _MemoryPainter extends CustomPainter {
         );
       }
     }
+    // 旧页灵墨回应：褪色的靛紫，与当时书写位置一致。
+    final replies = spirit;
+    if (replies == null || replies.isEmpty) return;
+    canvas.save();
+    canvas.translate(_spiritOrigin.dx, _spiritOrigin.dy);
+    final spiritPaint = Paint()
+      ..color = MoLingTheme.spiritInk.withValues(alpha: 0.38)
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    for (final s in replies) {
+      final pts = s.points;
+      spiritPaint.strokeWidth = s.width;
+      if (pts.length == 1) {
+        canvas.drawCircle(
+          Offset(pts.first.x, pts.first.y),
+          s.width / 2,
+          spiritPaint,
+        );
+        continue;
+      }
+      for (var i = 0; i < pts.length - 1; i++) {
+        canvas.drawLine(
+          Offset(pts[i].x, pts[i].y),
+          Offset(pts[i + 1].x, pts[i + 1].y),
+          spiritPaint,
+        );
+      }
+    }
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(covariant _MemoryPainter old) => strokes != old.strokes;
+  bool shouldRepaint(covariant _MemoryPainter old) =>
+      strokes != old.strokes || spirit != old.spirit;
 }
 
 class _HelpCard extends StatelessWidget {

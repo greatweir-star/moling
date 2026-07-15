@@ -239,7 +239,7 @@ class PaperSessionController extends SessionNotifier {
       case RasterPage():
         await _executeRasterPage();
       case AskOracle(:final pngBase64):
-        _executeAskOracle(pngBase64);
+        await _executeAskOracle(pngBase64);
       case StartDrinkAnimation():
         notifyListeners();
       case CancelDrinkAnimation():
@@ -313,7 +313,7 @@ class PaperSessionController extends SessionNotifier {
         // 栅格化落后于饮墨结束（真机长栅格化/高负载时序）：冻结状态机
         // 只在 drinking 接受 PageRasterReady，直接 dispatch 会被丢弃，
         // AskOracle 永不执行、整轮挂死在 thinking。此处等价执行询墨。
-        _executeAskOracle(result.pngBase64);
+        await _executeAskOracle(result.pngBase64);
       } else {
         _dispatch(PageRasterReady(result.pngBase64));
       }
@@ -322,13 +322,30 @@ class PaperSessionController extends SessionNotifier {
     }
   }
 
-  void _executeAskOracle(String pngBase64) {
-    _oracleSub?.cancel();
+  /// 询墨时携带的记忆目录上限（⟦show:N⟧ 编号即目录序号）。
+  static const int _catalogLimit = 30;
+
+  /// 询墨时携带的近期对话页数（对话延续感）。
+  static const int _recentDialogueLimit = 4;
+
+  Future<void> _executeAskOracle(String pngBase64) async {
+    unawaited(_oracleSub?.cancel());
+    // 携带真实记忆上下文：目录让精灵能用 ⟦show:N⟧ 唤回旧页，
+    // 近期对话让回应有延续感。读取失败不阻塞询墨（无上下文也能回应）。
+    var catalog = const <MemoryCatalogItem>[];
+    var recent = const <MemoryPage>[];
+    try {
+      catalog = await memoryRepository.catalog(_catalogLimit);
+      recent = await memoryRepository.recentDialogue(_recentDialogueLimit);
+    } on Object {
+      // 忽略：按无记忆上下文继续。
+    }
+    if (_disposed) return;
     _oracleSub = oracleClient
         .commit(
           pngBase64: pngBase64,
-          recentPages: const [],
-          catalog: const [],
+          recentPages: recent,
+          catalog: catalog,
           locale: 'zh',
         )
         .listen(_onOracleEvent);

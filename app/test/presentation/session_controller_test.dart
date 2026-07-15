@@ -418,6 +418,34 @@ Future<MemoryPage?> _firstPage(MemoryRepository repo, int limit) async {
   return repo.get(catalog.first.pageId);
 }
 
+/// 记录每次 commit 收到的记忆上下文，并委托内部客户端产生事件。
+class _RecordingOracleClient implements OracleClient {
+  _RecordingOracleClient(this.inner);
+
+  final OracleClient inner;
+  final List<List<MemoryCatalogItem>> catalogs = [];
+  final List<List<MemoryPage>> recents = [];
+
+  @override
+  Stream<OracleEvent> commit({
+    required String pngBase64,
+    required List<MemoryPage> recentPages,
+    required List<MemoryCatalogItem> catalog,
+    String? locale,
+    String? authToken,
+  }) {
+    catalogs.add(catalog);
+    recents.add(recentPages);
+    return inner.commit(
+      pngBase64: pngBase64,
+      recentPages: recentPages,
+      catalog: catalog,
+      locale: locale,
+      authToken: authToken,
+    );
+  }
+}
+
 void main() {
   group('M1 全闭环（纯 Dart 单测）', () {
     test('M1-E0 全闭环落定：书写→饮墨→回复→归档→记忆唤回可达', () async {
@@ -1269,6 +1297,80 @@ void main() {
       expect(controller.state, SessionState.listening);
       expect(controller.memoryPage, isNull);
       expect(oracle.callCount, 2);
+
+      controller.dispose();
+    });
+  });
+
+  group('记忆上下文接线（commit 携带 catalog + recentPages）', () {
+    test('首轮空上下文；次轮携带首轮归档的目录与近期对话', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final recorder = _RecordingOracleClient(_mockLoop);
+      final controller = _buildController(repo: repo, oracle: recorder);
+
+      // 第一轮：仓库为空，commit 上下文应为空。
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      expect(recorder.catalogs.single, isEmpty);
+      expect(recorder.recents.single, isEmpty);
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
+
+      // 回到 listening，第二轮。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      (controller.inkHandle as FakeInkLayerHandle).restore(_seedStrokes());
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => recorder.catalogs.length == 2);
+
+      // 次轮 commit 应携带首轮归档页的目录与近期对话。
+      expect(recorder.catalogs[1], hasLength(1));
+      expect(recorder.catalogs[1].first.number, 1);
+      expect(recorder.recents[1], hasLength(1));
+      expect(recorder.recents[1].first.reply, contains('我听见'));
+
+      controller.dispose();
+    });
+
+    test('⟦show:N⟧ 全链路：目录编号 → ShowEvent → 命中旧页浮现', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      // 预置一页旧记忆（reply 摘要将成为目录 summary 与检索 hint）。
+      await repo.append(
+        MemoryPage(
+          id: 'seed-rain',
+          createdAt: DateTime.now(),
+          transcript: '昨天的雨下了一整天',
+          reply: '记得那场雨',
+          strokes: _seedStrokes(),
+        ),
+      );
+      // Oracle 返回 conjuring 指令 ⟦show:1⟧（模拟精灵决定唤回目录第 1 页）。
+      // 解析端在 StreamParser（需要 catalog 才能把 N 解析成 hint），此处
+      // 用 ShowEvent 直发等价路径 + 断言 commit 已携带目录（真实解析
+      // 已由 stream_parser 单测覆盖）。
+      final recorder = _RecordingOracleClient(_mockMemoryHintWithDone);
+      final controller = _buildController(repo: repo, oracle: recorder);
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+
+      await _pumpUntil(() => controller.memoryPage != null);
+      expect(controller.memoryPage!.id, 'seed-rain');
+      // commit 必须携带包含旧页的目录（⟦show:N⟧ 的编号空间）。
+      expect(recorder.catalogs.single, hasLength(1));
+      expect(recorder.catalogs.single.first.pageId, 'seed-rain');
+
+      controller.onMemoryConjureDone();
+      await _pumpUntil(() => controller.state == SessionState.memoryShown);
+      expect(controller.state, SessionState.memoryShown);
 
       controller.dispose();
     });
