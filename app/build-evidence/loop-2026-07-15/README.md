@@ -50,3 +50,9 @@ flutter analyze → No issues found!
 flutter test --concurrency=1 → +212: All tests passed!（连续 3 次控制器专项全绿，用时稳定 2:20）
 dart tools/check_core_imports.dart → No Flutter imports found in core/.
 ```
+
+## 追加：Kimi 视觉直连（同日）
+
+- `05-kimi-vision-reply.png`：Kimi (for Coding) 视觉模型驱动的回应逐笔写出；
+  host 侧实测对真实手写页 PNG 转写一字不差（「我听见你了」→ ⁂我听见你了）。
+- 发布包 SHA-256 前缀 d8cd60605b3732a0。

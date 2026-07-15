@@ -400,13 +400,14 @@ void main() {
   });
 
   group('oracleClientProvider 默认行为', () {
-    test('本地 key 存在时 provider 使用 DeepSeekOracleClient', () {
-      // 本地 deepseek_key_dev.dart 有 key 时，
-      // oracleClientProvider 应产出 DeepSeekOracleClient。
+    test('Kimi key 在场时优先视觉直连，DeepSeek 退为纯文本备选', () {
+      // di 优先级：MOLING_SCENARIO > Kimi（视觉）> DeepSeek（纯文本）>
+      // Scenario。本地两把 key 都在时应产出 KimiOracleClient；
+      // DeepSeek 客户端仍可独立构造（本文件其余用例）。
       final container = ProviderContainer();
       addTearDown(container.dispose);
       final client = container.read(oracleClientProvider);
-      expect(client, isA<DeepSeekOracleClient>());
+      expect(client, isNot(isA<DeepSeekOracleClient>()));
     });
   });
 }

@@ -5,6 +5,7 @@ import 'package:moling_app/core/page_raster/page_raster.dart';
 import 'package:moling_app/core/script_engine/script_engine.dart';
 import 'package:moling_app/data/memory_repo/memory_repo.dart';
 import 'package:moling_app/data/oracle_client/deepseek_oracle_client.dart';
+import 'package:moling_app/data/oracle_client/kimi_oracle_client.dart';
 import 'package:moling_app/data/oracle_client/oracle_client.dart';
 import 'package:moling_app/data/oracle_client/scenario_oracle_client.dart';
 import 'package:moling_app/presentation/rendering/bundled_hanzi_source.dart';
@@ -32,23 +33,31 @@ final glyphRasterizerProvider = Provider<GlyphRasterizer>(
 /// - error：ErrorEvent 验证错误回退
 const _scenario = String.fromEnvironment('MOLING_SCENARIO');
 
-/// Oracle 客户端（按优先级：MOLING_SCENARIO > DeepSeek > Scenario 默认）。
+/// Oracle 客户端（按优先级：MOLING_SCENARIO > Kimi > DeepSeek > Scenario）。
 ///
 /// 优先级：
 /// 1. MOLING_SCENARIO 已设置 → [ScenarioOracleClient]（离线测试场景）
-/// 2. DEEPSEEK_API_KEY 或本地 key 可用 → [DeepSeekOracleClient]
-/// 3. 否则 → [ScenarioOracleClient]（默认 normal，现有测试不依赖网络）
+/// 2. KIMI_API_KEY 或本地 key 可用 → [KimiOracleClient]
+///    （视觉直连：精灵真正读到手写页，D6 首选路线）
+/// 3. DEEPSEEK_API_KEY 或本地 key 可用 → [DeepSeekOracleClient]
+///    （纯文本降级：仅感应落墨，读不到字句）
+/// 4. 否则 → [ScenarioOracleClient]（默认 normal，现有测试不依赖网络）
 final oracleClientProvider = Provider<OracleClient>((ref) {
   // 优先级 1：场景模式（离线测试，不受网络影响）
   if (_scenario.isNotEmpty) {
     return ScenarioOracleClient(scenario: _scenario);
   }
-  // 优先级 2：DeepSeek 直连模式（含本地 key fallback）
+  // 优先级 2：Kimi 视觉直连
+  final kimiConfig = kimiConfigFromDefine();
+  if (kimiConfig != null) {
+    return KimiOracleClient(config: kimiConfig);
+  }
+  // 优先级 3：DeepSeek 纯文本直连（含本地 key fallback）
   final config = deepSeekConfigFromDefine();
   if (config != null) {
     return DeepSeekOracleClient(config: config);
   }
-  // 优先级 3：场景降级（保持向后兼容，现有测试不依赖网络）
+  // 优先级 4：场景降级（保持向后兼容，现有测试不依赖网络）
   return ScenarioOracleClient(scenario: 'normal');
 });
 
