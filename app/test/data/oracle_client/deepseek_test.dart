@@ -133,7 +133,7 @@ void main() {
       expect(body!['messages'] as List<dynamic>, isA<List<dynamic>>());
     });
 
-    test('请求体 messages 含 system 提示词与 user 消息', () async {
+    test('请求体 messages 含 system 提示词与 user 消息（纯文本）', () async {
       Map<String, dynamic>? body;
       final client = DeepSeekOracleClient(
         config: _config,
@@ -149,32 +149,23 @@ void main() {
           (messages.first as Map<String, dynamic>)['role'] as String, 'system');
       expect(
           (messages.last as Map<String, dynamic>)['role'] as String, 'user');
+      // DeepSeek 为纯文本接口：user content 必须是 String，不是分段数组。
       expect(
-          (messages.last as Map<String, dynamic>)['content'] as List<dynamic>,
-          isA<List<dynamic>>());
+          (messages.last as Map<String, dynamic>)['content'], isA<String>());
     });
 
-    test('请求体 user 消息含图片 base64 数据', () async {
-      Map<String, dynamic>? body;
+    test('请求体不含 image_url（DeepSeek 不支持视觉，实测 400）', () async {
+      String? rawBody;
       final client = DeepSeekOracleClient(
         config: _config,
         client: _RequestCatcher((req) {
-          if (req is http.Request) {
-            body = jsonDecode(req.body) as Map<String, dynamic>;
-          }
+          if (req is http.Request) rawBody = req.body;
         }),
       );
       await _commit(client);
-      final messages = body!['messages'] as List<dynamic>;
-      final userContent =
-          (messages.last as Map<String, dynamic>)['content'] as List<dynamic>;
-      final imagePart = userContent.firstWhere(
-        (p) => (p as Map<String, dynamic>)['type'] == 'image_url',
-      ) as Map<String, dynamic>;
-      expect(
-        (imagePart['image_url'] as Map<String, dynamic>)['url'] as String,
-        startsWith('data:image/png;base64,fake-base64'),
-      );
+      expect(rawBody, isNotNull);
+      expect(rawBody, isNot(contains('image_url')));
+      expect(rawBody, isNot(contains('fake-base64')));
     });
 
     test('请求体含 max_tokens 参数', () async {
@@ -393,11 +384,11 @@ void main() {
   });
 
   group('deepSeekConfigFromDefine', () {
-    test('默认返回 deepseek-v4-pro', () {
+    test('默认返回 deepseek-chat（非推理模型，回应快且不吃 max_tokens）', () {
       // 本地 key 文件提供 key 时，返回有效配置
       final config = deepSeekConfigFromDefine();
       expect(config, isNotNull);
-      expect(config!.model, 'deepseek-v4-pro');
+      expect(config!.model, 'deepseek-chat');
       expect(config.baseUrl, 'https://api.deepseek.com');
     });
 

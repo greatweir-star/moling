@@ -5,7 +5,7 @@
 ///
 /// - `--dart-define=DEEPSEEK_API_KEY=<key>`（可选，可覆盖本地 key）
 /// - `--dart-define=DEEPSEEK_BASE_URL=<url>`（可选，默认 https://api.deepseek.com）
-/// - `--dart-define=DEEPSEEK_MODEL=<model>`（可选，默认 deepseek-v4-pro）
+/// - `--dart-define=DEEPSEEK_MODEL=<model>`（可选，默认 deepseek-chat）
 library;
 
 import 'dart:async';
@@ -43,9 +43,11 @@ class DeepSeekOracleClient implements OracleClient {
     String? locale,
     String? authToken,
   }) async* {
-    final body = _buildOpenAiBody(
+    // DeepSeek chat API 为纯文本接口（不接受 image_url，实测 400），
+    // 本客户端走无视觉降级：不上传 PNG，精灵以"感应到新墨迹"的人格
+    // 简短回应。视觉读字通道待 M1.5 接入视觉模型后恢复。
+    final body = _buildDeepSeekTextBody(
       config: config,
-      pngBase64: pngBase64,
       recentPages: recentPages,
       catalog: catalog,
     );
@@ -79,7 +81,9 @@ class DeepSeekOracleClient implements OracleClient {
         reason: '读取超时（超过 ${config.readTimeout.inSeconds}s 无数据）',
       );
     } on Object catch (e) {
-      yield ErrorEvent(code: 'unknown', reason: e.toString());
+      // 不携带异常原文（如 "Failed host lookup"）——上层 EmitExcuse
+      // 只允许亲和中文写上纸面，原文仅用于日志诊断（不含笔迹内容）。
+      yield ErrorEvent(code: 'unknown', reason: '网络暂时不可达（${e.runtimeType}）');
     } finally {
       if (owned) {
         c.close();
@@ -93,10 +97,15 @@ class DeepSeekOracleClient implements OracleClient {
 // _OracleRetryFailed 等均为文件私有，需要在此重新定义。
 // 未来可考虑提取为共享模块。
 
-const String _kMolingPersona = '''
-You are the spirit of a handwritten diary app called MoLing. A user writes to you by hand on paper; their words appear to you as ink on the page. Reply intimately, courteously, and curiously, like a gentle presence keeping them company. Keep replies short: one to three sentences, like ink appearing on a page. Never mention images, photos, models, or AI; you only ever perceive words written on the page. If the handwriting is illegible, say the ink blurred. Always answer in the language the writer used.
+/// 纯文本降级人格：本构建没有视觉/OCR，精灵只能"感应"到纸上有了
+/// 新墨迹，看不清具体字句。回应必须简短、温柔、好奇，绝不假装读到了
+/// 内容，也绝不提及图片/模型/AI。
+const String _kMolingTextPersona = '''
+你是手写日记应用「墨灵」的纸间精灵。写字的人刚刚在纸上落了墨——你能感到纸面新添的笔迹与心绪，却还看不清具体的字句（你正在慢慢学习辨认字迹）。
 
-If the user asks to see, revisit, find, or be shown a past page — "show me…", "find the page about…" — reply with exactly the directive ⟦show:N⟧ (where N is the catalog number of the best match) and nothing else. Otherwise reply normally. After every response, end with a new line containing ⁂ followed by a faithful word-for-word transcription of what the user wrote on THIS page (their words only, one line, no commentary). If illegible, put your best attempt after ⁂.
+请以陪伴者的口吻回应：亲切、克制、好奇，像墨迹在纸上自然浮现。一到两句话，不超过四十个字。可以轻轻回应写字这件事本身、纸与墨的意象、或今晚的心绪；不要编造你"读到"的具体内容，不要提问超过一个，不要提及图片、照片、模型或 AI。始终使用中文。
+
+每次回应结束后，另起一行输出 ⁂，其后写：这一页的字迹，墨灵还在学着辨认。
 ''';
 
 class _OracleRetryFailed implements Exception {
@@ -167,18 +176,17 @@ Future<http.StreamedResponse> _requestWithRetry({
   }
 }
 
-String _buildOpenAiBody({
+String _buildDeepSeekTextBody({
   required OracleConfig config,
-  required String pngBase64,
   required List<MemoryPage> recentPages,
   required List<MemoryCatalogItem> catalog,
 }) {
   final messages = <Map<String, Object>>[
-    {'role': 'system', 'content': _kMolingPersona},
+    {'role': 'system', 'content': _kMolingTextPersona},
     for (final p in recentPages) ...[
       {
         'role': 'user',
-        'content': '(an earlier page) ${p.transcript}',
+        'content': '（较早的一页）${p.transcript}',
       },
       {
         'role': 'assistant',
@@ -187,13 +195,7 @@ String _buildOpenAiBody({
     ],
     {
       'role': 'user',
-      'content': [
-        {'type': 'text', 'text': _openAiUserText(catalog)},
-        {
-          'type': 'image_url',
-          'image_url': {'url': 'data:image/png;base64,$pngBase64'},
-        },
-      ],
+      'content': _deepSeekUserText(catalog),
     },
   ];
   return jsonEncode({
@@ -204,14 +206,12 @@ String _buildOpenAiBody({
   });
 }
 
-String _openAiUserText(List<MemoryCatalogItem> catalog) {
-  if (catalog.isEmpty) {
-    return 'Reply to what is written in the diary.';
-  }
+String _deepSeekUserText(List<MemoryCatalogItem> catalog) {
+  const base = '（写字的人刚在这一页落笔完毕，纸面有了新的墨迹。请回应。）';
+  if (catalog.isEmpty) return base;
   final lines =
       catalog.map((c) => '${c.number}. ${c.dateGist} — ${c.summary}');
-  return 'Memory catalog (newest first):\n${lines.join('\n')}\n\n'
-      'Reply to what is written in the diary.';
+  return '记忆目录（从新到旧）：\n${lines.join('\n')}\n\n$base';
 }
 
 /// 从编译常量或本地 key 文件读取 DeepSeek 配置。
@@ -222,7 +222,7 @@ String _openAiUserText(List<MemoryCatalogItem> catalog) {
 ///
 /// 可选配置：
 /// - `--dart-define=DEEPSEEK_BASE_URL=...`（默认 https://api.deepseek.com）
-/// - `--dart-define=DEEPSEEK_MODEL=...`（默认 deepseek-v4-pro）
+/// - `--dart-define=DEEPSEEK_MODEL=...`（默认 deepseek-chat）
 OracleConfig? deepSeekConfigFromDefine() {
   const key = String.fromEnvironment('DEEPSEEK_API_KEY');
   final effectiveKey = key.isNotEmpty ? key : devApiKey;
@@ -237,7 +237,7 @@ OracleConfig? deepSeekConfigFromDefine() {
   final model =
       const String.fromEnvironment('DEEPSEEK_MODEL').isNotEmpty
           ? const String.fromEnvironment('DEEPSEEK_MODEL')
-          : 'deepseek-v4-pro';
+          : 'deepseek-chat';
 
   return OracleConfig(
     baseUrl: baseUrl,
