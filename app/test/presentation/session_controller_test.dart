@@ -1207,6 +1207,8 @@ void main() {
       await _pumpUntil(() => controller.state == SessionState.listening);
 
       // —— 第二轮：同一 oracle 实例第二次 commit → ShowEvent + DoneEvent ——
+      // 首轮墨迹已在饮墨时被清空（新页），第二轮重新"写"上一笔。
+      (controller.inkHandle as FakeInkLayerHandle).restore(_seedStrokes());
       controller.handlePenDown();
       controller.handlePenUp();
       await _waitDrinking(controller);
@@ -1254,6 +1256,8 @@ void main() {
       await _pumpUntil(() => controller.state == SessionState.listening);
 
       // 第二轮：ShowEvent 未命中 → 致歉回复 → listening。
+      // 首轮墨迹已在饮墨时被清空（新页），第二轮重新"写"上一笔。
+      (controller.inkHandle as FakeInkLayerHandle).restore(_seedStrokes());
       controller.handlePenDown();
       controller.handlePenUp();
       await _waitDrinking(controller);

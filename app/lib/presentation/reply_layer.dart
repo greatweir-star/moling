@@ -51,7 +51,7 @@ class ReplyLayer extends CustomPainter {
     // 底层：灵墨辉光（更宽 + blur），随整体透明度淡出。
     // 辉光要「隐约有光」而非盖过字形：小字号下过强的光晕会吞掉笔画。
     final glow = ui.Paint()
-      ..color = glowColor.withValues(alpha: 0.20 * opacity.value)
+      ..color = glowColor.withValues(alpha: 0.14 * opacity.value)
       ..style = ui.PaintingStyle.stroke
       ..strokeCap = ui.StrokeCap.round
       ..strokeJoin = ui.StrokeJoin.round

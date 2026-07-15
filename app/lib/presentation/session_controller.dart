@@ -89,20 +89,26 @@ class PaperSessionController extends SessionNotifier {
   final SessionStateMachine _sm;
 
   static const ScriptLayoutOptions _defaultReplyOptions = ScriptLayoutOptions(
-    // 行书（LongCang）连笔在小字号下骨架追踪易糊，32px 起观感明显改善。
+    // 笔顺主通道 32px 清瘦耐看；fast 让逐笔书写整体提速 30%。
     maxWidth: 360,
     fontSize: 32,
     lineHeight: 46,
+    speedProfile: SpeedProfile.fast,
   );
 
   static const Duration _tick = Duration(milliseconds: 16);
-  static const int _tickMs = 16;
   static const int _fadeDurationMs = 600;
 
   Timer? _idleTimer;
   StreamSubscription<OracleEvent>? _oracleSub;
   Timer? _writeTimer;
   Timer? _fadeTimer;
+
+  /// 书写/淡出动画的单调时钟（墙钟增量推进，帧率无关）。
+  final Stopwatch _writeClock = Stopwatch();
+  int _lastWriteClockMs = 0;
+  final Stopwatch _fadeClock = Stopwatch();
+  int _lastFadeClockMs = 0;
   List<SessionEvent> _buffered = <SessionEvent>[];
 
   List<Stroke>? _snapshot;
@@ -239,6 +245,10 @@ class PaperSessionController extends SessionNotifier {
       case CancelDrinkAnimation():
         notifyListeners();
       case StartThinkAnimation():
+        // 饮墨完成：清空已被"喝掉"的用户墨迹（快照已在饮墨开始时保存，
+        // 归档与取消路径都以快照为准）。若不清空，回到 listening 后的
+        // idle 超时会把同一页再"饮"一次（测试中表现为 Mock 无限重放）。
+        inkHandle.clear();
         _flushBuffered();
         notifyListeners();
       case StartReplyAnimation(:final text):
@@ -282,7 +292,9 @@ class PaperSessionController extends SessionNotifier {
         notifyListeners();
       case EmitExcuse(:final reason):
         // 致歉/提示同样走逐句合成队列。
-        _replyQueue.add(reason);
+        // 精灵绝不把技术错误原文写在纸上：非白名单的 reason（网络异常、
+        // 超时原文等）一律替换为亲和的中文致歉。
+        _replyQueue.add(_friendlyExcuse(reason));
         unawaited(_replyWorker());
       case SavePageSnapshot():
         _snapshot = inkHandle.snapshot();
@@ -297,7 +309,14 @@ class PaperSessionController extends SessionNotifier {
       final result = await pageRaster.rasterize(
         PageRasterRequest(strokes: strokes),
       );
-      _dispatch(PageRasterReady(result.pngBase64));
+      if (_sm.state == SessionState.thinking) {
+        // 栅格化落后于饮墨结束（真机长栅格化/高负载时序）：冻结状态机
+        // 只在 drinking 接受 PageRasterReady，直接 dispatch 会被丢弃，
+        // AskOracle 永不执行、整轮挂死在 thinking。此处等价执行询墨。
+        _executeAskOracle(result.pngBase64);
+      } else {
+        _dispatch(PageRasterReady(result.pngBase64));
+      }
     } on Object {
       _dispatch(const StreamError('empty page'));
     }
@@ -414,6 +433,15 @@ class PaperSessionController extends SessionNotifier {
         _stagedSentenceEnds.add(_stagedStrokes.length);
       }
       _inflightSyntheses--;
+      // 快写慢合成竞态：若可见句已全部画完、写笔定时器已自停，
+      // staged 不会再被任何 tick 合并——必须立即合并并重启定时器，
+      // 否则回复永远停在已画出的句子上（stuck in replying）。
+      if (_writeTimer == null &&
+          _cursor >= _sentenceEnds.length &&
+          !_stopAfterCurrent) {
+        _mergeFirstStagedToVisible();
+        _ensureWriteTimer();
+      }
     }
   }
 
@@ -439,12 +467,17 @@ class PaperSessionController extends SessionNotifier {
     if (_disposed) return;
     if (_writeTimer != null) return;
     _elapsedMs = 0;
+    _writeClock
+      ..reset()
+      ..start();
+    _lastWriteClockMs = 0;
     _writeTimer = Timer.periodic(_tick, _onWriteTick);
   }
 
   void _stopWriteTimer() {
     _writeTimer?.cancel();
     _writeTimer = null;
+    _writeClock.stop();
   }
 
   void _onWriteTick(Timer _) {
@@ -452,7 +485,12 @@ class PaperSessionController extends SessionNotifier {
       _stopWriteTimer();
       return;
     }
-    _elapsedMs += _tickMs;
+    // 按单调墙钟增量推进，而非每 tick 固定 +16ms：高负载下 Timer 掉帧
+    // 时固定步长会让书写变慢动作（真机「回复太慢」的成因之一，同为
+    // T0.4 终审「同基准时钟」教训的延伸）。
+    final nowMs = _writeClock.elapsedMilliseconds;
+    _elapsedMs += nowMs - _lastWriteClockMs;
+    _lastWriteClockMs = nowMs;
     final endIdx = _sentenceEnds[_cursor];
     final startIdx = _cursor == 0 ? 0 : _sentenceEnds[_cursor - 1];
     var prog = startIdx.toDouble();
@@ -520,12 +558,19 @@ class PaperSessionController extends SessionNotifier {
   void _startFadeReply() {
     _stopWriteTimer();
     _fadeStart = 0;
+    _fadeClock
+      ..reset()
+      ..start();
+    _lastFadeClockMs = 0;
     _fadeTimer?.cancel();
     _fadeTimer = Timer.periodic(_tick, _onFadeTick);
   }
 
   void _onFadeTick(Timer _) {
-    _fadeStart += _tickMs;
+    // 与书写动画同理：墙钟增量推进，避免高负载下淡出变慢动作。
+    final nowMs = _fadeClock.elapsedMilliseconds;
+    _fadeStart += nowMs - _lastFadeClockMs;
+    _lastFadeClockMs = nowMs;
     final frac = (_fadeStart / _fadeDurationMs).clamp(0.0, 1.0);
     _replyOpacity = 1 - frac;
     _notifyOpacity();
@@ -567,6 +612,21 @@ class PaperSessionController extends SessionNotifier {
 
   void _notifyOpacity() => onReplyOpacity?.call(_replyOpacity);
 
+  /// 已是亲和中文、允许原样写在纸上的致歉文案。
+  static const Set<String> _friendlyExcuses = {
+    '没能保存这一页',
+    '暂时没有找到相关的记忆',
+  };
+
+  /// 把技术性错误缘由映射为可写在纸上的致歉。
+  ///
+  /// 状态机的 `EmitExcuse` 会携带 StreamError 的原始 reason（可能是
+  /// 异常原文如 "Failed host lookup"），精灵绝不把这类文本写出来。
+  String _friendlyExcuse(String reason) {
+    if (_friendlyExcuses.contains(reason)) return reason;
+    return '墨迹被风吹散了，请稍后再写给我。';
+  }
+
   Future<void> _executeArchiveTurn(String transcript, String reply) async {
     // 入口处深拷贝可见笔画快照（逐笔复制 points，不可变）。
     final spiritSnapshot = _replyStrokes
@@ -578,6 +638,9 @@ class PaperSessionController extends SessionNotifier {
           ),
         )
         .toList();
+    // 用户笔迹以饮墨时保存的快照为准：饮墨动画会清空可见墨迹层，
+    // 归档时 inkHandle 可能已为空。
+    final userStrokes = _snapshot ?? inkHandle.snapshot();
     try {
       await memoryRepository.append(
         MemoryPage(
@@ -585,10 +648,13 @@ class PaperSessionController extends SessionNotifier {
           createdAt: DateTime.now(),
           transcript: transcript,
           reply: reply,
-          strokes: inkHandle.snapshot(),
+          strokes: userStrokes,
           spirit: spiritSnapshot,
         ),
       );
+      // 归档成功即翻页：淡出结束后的 RestorePageSnapshot 不再恢复
+      // 已被饮下的字迹（取消饮墨的恢复路径不受影响——那条路径不归档）。
+      _snapshot = null;
     } on Object {
       unawaited(_execute(const EmitExcuse('没能保存这一页')));
     }
@@ -639,7 +705,16 @@ class PaperSessionController extends SessionNotifier {
     _idleTimer = Timer(duration, () {
       _idleTimer = null;
       final bounds = _boundsOf(inkHandle.strokes);
-      _dispatch(IdleTimeout(inkBounds: bounds ?? InkBounds.zero));
+      // 空页必须显式标记 pageEmpty：饮墨完成后墨迹层已被清空，
+      // 若淡出回 listening 后的 idle 超时仍按非空处理，会"饮"下一张
+      // 空页 → RasterPage 抛空页异常 → StreamError 在 drinking 被忽略
+      // → 永久卡 thinking（真机"写字无响应"的根因）。
+      _dispatch(
+        IdleTimeout(
+          inkBounds: bounds ?? InkBounds.zero,
+          pageEmpty: bounds == null,
+        ),
+      );
     });
   }
 

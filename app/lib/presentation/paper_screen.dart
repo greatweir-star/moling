@@ -51,6 +51,9 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
   final GlobalKey<InkLayerState> _inkKey = GlobalKey<InkLayerState>();
   final ValueNotifier<double> _progress = ValueNotifier<double>(0);
   final ValueNotifier<double> _opacity = ValueNotifier<double>(1);
+
+  /// 用户笔迹层不透明度：饮墨时 1→0（纸把字"喝掉"），其余时刻恢复 1。
+  final ValueNotifier<double> _inkOpacity = ValueNotifier<double>(1);
   final ValueNotifier<SessionState> _state =
       ValueNotifier<SessionState>(SessionState.listening);
   late final AnimationController _breath;
@@ -81,20 +84,25 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
   void _onControllerChanged() {
     final previous = _state.value;
     _state.value = _controller.state;
-    // 进入饮墨态时：保持 InkLayer 始终可见（不随 opacity 渐隐），
-    // 用 Timer 延迟触发 onDrinkStageDone 过渡到 thinking 态。
+    // 进入饮墨态：纸面开始"喝墨"——笔迹随 _inkOpacity 渐隐（1→0），
+    // 1100ms 后触发 onDrinkStageDone 过渡到 thinking 态。
     if (_controller.state == SessionState.drinking &&
         previous != SessionState.drinking) {
+      _inkOpacity.value = 0;
       _drinkTimer?.cancel();
       _drinkTimer = Timer(const Duration(milliseconds: 1100), () {
         _controller.onDrinkStageDone();
       });
     }
-    // 退出饮墨态（用户落笔取消、超时等）时取消待发 Timer。
+    // 退出饮墨态时取消待发 Timer。
     if (previous == SessionState.drinking &&
         _controller.state != SessionState.drinking) {
       _drinkTimer?.cancel();
       _drinkTimer = null;
+      // 饮墨完成时控制器已通过 InkLayerHandle 清空被喝下的笔迹；
+      // 取消饮墨时控制器已恢复快照。此处只需恢复不透明度，
+      // 让新写的字（或恢复的笔迹）立即可见。
+      _inkOpacity.value = 1;
     }
   }
 
@@ -105,6 +113,7 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
     _controller.dispose();
     _progress.dispose();
     _opacity.dispose();
+    _inkOpacity.dispose();
     _state.dispose();
     super.dispose();
   }
@@ -125,9 +134,20 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
             const _PaperBackground(),
             // 烛光晕影：纸张四角轻微压暗，营造烛光下夜写的氛围。
             const _VignetteLayer(),
-            // 手写笔迹层：始终保持可见，饮墨时不渐隐。
-            // 饮墨 → thinking 的过渡由 _drinkTimer 在 _onControllerChanged 中触发。
-            InkLayer(key: _inkKey),
+            // 手写笔迹层：饮墨时随 _inkOpacity 渐隐（纸把字"喝掉"），
+            // 取消饮墨立即恢复；饮墨完成后清空，回应写在干净纸面上。
+            ValueListenableBuilder<double>(
+              valueListenable: _inkOpacity,
+              builder: (context, inkOpacity, child) => AnimatedOpacity(
+                opacity: inkOpacity,
+                duration: inkOpacity < 1
+                    ? const Duration(milliseconds: 1000)
+                    : Duration.zero,
+                curve: Curves.easeInCubic,
+                child: child,
+              ),
+              child: InkLayer(key: _inkKey),
+            ),
             ListenableBuilder(
               listenable: _state,
               builder: (context, _) => _BreathLayer(
