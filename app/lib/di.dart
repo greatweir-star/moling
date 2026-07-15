@@ -7,6 +7,7 @@ import 'package:moling_app/data/memory_repo/memory_repo.dart';
 import 'package:moling_app/data/oracle_client/deepseek_oracle_client.dart';
 import 'package:moling_app/data/oracle_client/oracle_client.dart';
 import 'package:moling_app/data/oracle_client/scenario_oracle_client.dart';
+import 'package:moling_app/presentation/rendering/bundled_hanzi_source.dart';
 import 'package:moling_app/presentation/rendering/flutter_glyph_rasterizer.dart';
 import 'package:moling_app/presentation/rendering/flutter_page_raster.dart';
 import 'package:moling_app/presentation/rendering/m1_script_engine_factory.dart';
@@ -51,9 +52,10 @@ final oracleClientProvider = Provider<OracleClient>((ref) {
   return ScenarioOracleClient(scenario: 'normal');
 });
 
-/// 手写合成引擎（M1：西文 / 中文缺字走 outline 兜底）。
+/// 手写合成引擎：中文走内置 3500 字笔顺主通道（ADR-001 方案 A），
+/// 西文 / 数字 / 标点与中文缺字走 outline 兜底。
 final scriptEngineProvider = Provider<ScriptEngine>(
-  (ref) => buildM1ScriptEngine(),
+  (ref) => buildM1ScriptEngine(hanziSource: BundledHanziGlyphSource()),
 );
 
 /// 本地记忆仓库。

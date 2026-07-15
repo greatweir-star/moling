@@ -125,7 +125,8 @@ class HanziScriptEngine implements ScriptEngine {
       strokes.add(
         SpiritStroke(
           points: pts,
-          width: options.fontSize * 0.07,
+          // 细笔锋：过粗会让笔顺字失去行书的清瘦感（真机反馈调优）。
+          width: options.fontSize * 0.05,
           durationMs: _strokeDuration(pts.length, options),
         ),
       );
@@ -185,8 +186,10 @@ class HanziScriptEngine implements ScriptEngine {
   }
 }
 
+/// 单笔时长：随笔画点数轻微增长，但保持轻快——过慢的逐笔动画在
+/// 真机上被反馈为「回复太慢」（一句 10 字应在数秒内写完）。
 int _strokeDuration(int pointCount, ScriptLayoutOptions options) =>
-    (options.fontSize * 0.5 * pointCount.clamp(1, 24)).round().clamp(120, 520);
+    (36 + pointCount.clamp(1, 24) * 7).clamp(60, 220);
 
 ScriptBounds _boundsOf(List<SpiritStroke> strokes) {
   if (strokes.isEmpty) return ScriptBounds.empty;

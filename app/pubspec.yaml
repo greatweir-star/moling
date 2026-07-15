@@ -38,4 +38,5 @@ flutter:
         - asset: assets/fonts/LXGWWenKai-Regular.ttf
   assets:
     - assets/fonts/
+    - assets/hanzi/
     - assets/background_b.png

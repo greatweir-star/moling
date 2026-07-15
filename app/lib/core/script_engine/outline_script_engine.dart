@@ -34,7 +34,8 @@ class OutlineScriptEngine implements ScriptEngine {
     thinRasterized(raster);
     final strokes = traceRasterized(
       raster,
-      strokeWidth: options.fontSize * 0.09,
+      // 与笔顺主通道的细笔锋保持一致观感（真机反馈：过粗显笨拙）。
+      strokeWidth: options.fontSize * 0.06,
       durationMs: _strokeDuration(options),
     );
     if (strokes.isNotEmpty) {
