@@ -159,6 +159,69 @@ void main() {
         '是啊，下雨了。',
       );
     });
+
+    test('空 transcript/reply 的历史页被过滤：绝不发送空 assistant content', () async {
+      // 自我中毒回归：致歉轮归档 reply='' 的页若进入 messages，
+      // API 会 400（"assistant must not be empty"），且之后每轮都带毒。
+      Map<String, dynamic>? body;
+      final client = KimiOracleClient(
+        config: _config,
+        client: _RequestCatcher((req) {
+          if (req is http.Request) {
+            body = jsonDecode(req.body) as Map<String, dynamic>;
+          }
+        }),
+      );
+      final now = DateTime(2026, 7, 16);
+      await client
+          .commit(
+            pngBase64: 'b64',
+            recentPages: <MemoryPage>[
+              // 毒页 1：致歉轮（reply 空）。
+              MemoryPage(
+                id: 'poison-1',
+                createdAt: now,
+                transcript: '写了些字',
+                reply: '',
+                strokes: const [],
+                spirit: const [],
+              ),
+              // 毒页 2：transcript 空。
+              MemoryPage(
+                id: 'poison-2',
+                createdAt: now,
+                transcript: '   ',
+                reply: '有回复',
+                strokes: const [],
+                spirit: const [],
+              ),
+              // 好页：完整对话。
+              MemoryPage(
+                id: 'good',
+                createdAt: now,
+                transcript: '今天下雨',
+                reply: '是啊，下雨了。',
+                strokes: const [],
+                spirit: const [],
+              ),
+            ],
+            catalog: const <MemoryCatalogItem>[],
+          )
+          .toList();
+      final messages = (body!['messages'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      // 只保留 system + 好页两条 + 当前 user = 4 条。
+      expect(messages, hasLength(4));
+      for (final m in messages) {
+        final content = m['content'];
+        if (content is String) {
+          expect(content.trim(), isNotEmpty,
+              reason: '任何消息都不得为空（role=${m['role']}）');
+        }
+      }
+      expect(messages[1]['content'] as String, contains('今天下雨'));
+      expect(messages[2]['content'] as String, '是啊，下雨了。');
+    });
   });
 
   group('KimiOracleClient SSE 解析（thinking-only 模型）', () {

@@ -48,14 +48,15 @@ class ReplyLayer extends CustomPainter {
     if (strokes.isEmpty || opacity.value <= 0) return;
     canvas.save();
     canvas.translate(origin.dx, origin.dy);
-    // 底层：灵墨辉光（更宽 + blur），随整体透明度淡出。
-    // 辉光要「隐约有光」而非盖过字形：小字号下过强的光晕会吞掉笔画。
+    // 底层：灵墨辉光——用「更宽笔画 + 低透明度」模拟柔光。
+    // 不用 MaskFilter.blur：写笔 Timer 每 16ms 全量重绘，blur shader 在
+    // 部分真机 Impeller/Vulkan 驱动上会崩溃（2026-07-16 真机闪退复盘），
+    // 且逐帧 blur 代价高。宽描低透明的光环观感接近、零 shader 风险。
     final glow = ui.Paint()
-      ..color = glowColor.withValues(alpha: 0.14 * opacity.value)
+      ..color = glowColor.withValues(alpha: 0.10 * opacity.value)
       ..style = ui.PaintingStyle.stroke
       ..strokeCap = ui.StrokeCap.round
-      ..strokeJoin = ui.StrokeJoin.round
-      ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 2);
+      ..strokeJoin = ui.StrokeJoin.round;
     // 上层：灵墨本体。
     final paint = ui.Paint()
       ..color = inkColor.withValues(alpha: opacity.value)
@@ -67,7 +68,7 @@ class ReplyLayer extends CustomPainter {
     for (var i = 0; i < strokes.length; i++) {
       if (i > head) break;
       final reveal = i < head ? 1.0 : frac;
-      _drawStroke(canvas, glow, strokes[i], reveal, widthScale: 1.5);
+      _drawStroke(canvas, glow, strokes[i], reveal, widthScale: 2.4);
       _drawStroke(canvas, paint, strokes[i], reveal);
     }
     canvas.restore();

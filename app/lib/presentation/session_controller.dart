@@ -352,6 +352,22 @@ class PaperSessionController extends SessionNotifier {
   }
 
   void _onOracleEvent(OracleEvent event) {
+    // debug 构建下输出 oracle 事件轨迹（release 零开销），供真机排障。
+    assert(
+      () {
+        final detail = switch (event) {
+          ErrorEvent(:final code, :final reason) => 'ERROR $code: $reason',
+          InkEvent(:final text) => 'INK: $text',
+          TranscriptEvent(:final text) => 'TRANSCRIPT: $text',
+          _ => event.runtimeType.toString(),
+        };
+        // debug 排障轨迹需要直达 logcat，print 即为目的。
+        // ignore: avoid_print
+        print('[moling] oracle event: $detail (state=${_sm.state})');
+        return true;
+      }(),
+      'debug 轨迹闭包恒真',
+    );
     _ingest(_mapOracleEvent(event));
   }
 

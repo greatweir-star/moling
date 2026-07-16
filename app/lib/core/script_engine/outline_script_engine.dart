@@ -14,9 +14,15 @@ class OutlineScriptEngine implements ScriptEngine {
 
   String _fontFor(String char) {
     // 回应中文字体使用龙藏体（LongCang-Regular.ttf，MoLingXingshu）：
-    // 真正的行书连笔，仿古感强于此前的马善政行楷（MoLingCursive 保留备选）；
-    // 西文/数字/标点走 Dancing Script 手写体。
-    return classify(char) == ScriptType.cjk ? 'MoLingXingshu' : 'DancingScript';
+    // 真正的行书连笔，仿古感强于此前的马善政行楷（MoLingCursive 保留备选）。
+    // 全角/CJK 标点也走行书（Dancing Script 无 CJK 标点，会把「，」
+    // 画成西文撇号——2026-07-16 真机反馈）；西文/数字/西文标点走手写体。
+    final st = classify(char);
+    if (st == ScriptType.cjk) return 'MoLingXingshu';
+    if (st == ScriptType.punctuation && char.runes.first >= 0x3000) {
+      return 'MoLingXingshu';
+    }
+    return 'DancingScript';
   }
 
   /// 渲染单个字形（缺失时按 [fallback] 决定占位框或跳过）。
@@ -107,23 +113,22 @@ SpiritStroke _placeholderBox(double fontSize) {
   );
 }
 
-/// 把笔画平移到局部坐标系：减去所有点的最小 x / y，使字形包围盒左上角落在 (0,0)。
+/// 把笔画平移到局部坐标系：只减去最小 x（水平推进由排版负责），
+/// **保留 y**——掩码的纵向坐标就是字形在字格内的真实位置。
+/// 归一化 y 会把低位标点（如「，」）拉到格顶画成撇号、
+/// 抹平拉丁字母的基线/降部关系（2026-07-16 真机反馈复盘）。
 List<SpiritStroke> _toLocal(List<SpiritStroke> strokes) {
   if (strokes.isEmpty) return strokes;
   var minX = double.infinity;
-  var minY = double.infinity;
   for (final s in strokes) {
     for (final p in s.points) {
       if (p.x < minX) minX = p.x;
-      if (p.y < minY) minY = p.y;
     }
   }
   return strokes
       .map(
         (s) => SpiritStroke(
-          points: s.points
-              .map((p) => SpiritPoint(p.x - minX, p.y - minY))
-              .toList(),
+          points: s.points.map((p) => SpiritPoint(p.x - minX, p.y)).toList(),
           width: s.width,
           durationMs: s.durationMs,
         ),

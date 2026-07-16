@@ -183,16 +183,19 @@ String _buildDeepSeekTextBody({
 }) {
   final messages = <Map<String, Object>>[
     {'role': 'system', 'content': _kMolingTextPersona},
-    for (final p in recentPages) ...[
-      {
-        'role': 'user',
-        'content': '（较早的一页）${p.transcript}',
-      },
-      {
-        'role': 'assistant',
-        'content': p.reply,
-      },
-    ],
+    // 过滤空 transcript/reply 的历史页：空 assistant content 会被 API
+    // 400 拒绝（详见 kimi_oracle_client.dart 同处注释）。
+    for (final p in recentPages)
+      if (p.transcript.trim().isNotEmpty && p.reply.trim().isNotEmpty) ...[
+        {
+          'role': 'user',
+          'content': '（较早的一页）${p.transcript}',
+        },
+        {
+          'role': 'assistant',
+          'content': p.reply,
+        },
+      ],
     {
       'role': 'user',
       'content': _deepSeekUserText(catalog),

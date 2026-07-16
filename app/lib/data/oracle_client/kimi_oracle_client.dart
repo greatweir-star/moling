@@ -176,16 +176,21 @@ String _buildKimiVisionBody({
 }) {
   final messages = <Map<String, Object>>[
     {'role': 'system', 'content': _kMolingVisionPersona},
-    for (final p in recentPages) ...[
-      {
-        'role': 'user',
-        'content': '（较早的一页）${p.transcript}',
-      },
-      {
-        'role': 'assistant',
-        'content': p.reply,
-      },
-    ],
+    // 过滤 transcript/reply 为空的历史页（如致歉轮归档 reply='' 的页）：
+    // 空 assistant content 会被 API 以 400 拒绝，且一旦归档过一页空回复，
+    // 后续每次询墨都会带上它——形成永远 400 → 永远致歉的自我中毒循环
+    // （2026-07-16 真机+模拟器复盘）。
+    for (final p in recentPages)
+      if (p.transcript.trim().isNotEmpty && p.reply.trim().isNotEmpty) ...[
+        {
+          'role': 'user',
+          'content': '（较早的一页）${p.transcript}',
+        },
+        {
+          'role': 'assistant',
+          'content': p.reply,
+        },
+      ],
     {
       'role': 'user',
       'content': [

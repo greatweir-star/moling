@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- release 包不会自动获得网络权限（debug 包会），缺失则 Kimi/DeepSeek
+         直连全部 Failed host lookup，永远只能走致歉路径（2026-07-16 真机复盘）。 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="墨灵"
         android:name="${applicationName}"
@@ -30,6 +33,11 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- 内测版兼容优先：部分国产真机 Impeller/Vulkan 驱动在逐帧重绘时
+             崩溃（2026-07-16 真机闪退复盘），回退 Skia 渲染。 -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
