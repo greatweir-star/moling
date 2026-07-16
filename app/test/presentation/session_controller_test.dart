@@ -291,9 +291,11 @@ const _mockThreeSentences = MockOracleClient(
 class _MarkerScriptEngine implements ScriptEngine {
   final ScriptEngine _inner = buildM1ScriptEngine();
 
-  static const _markerA = SpiritPoint(10, 10);
-  static const _markerB = SpiritPoint(100, 100);
-  static const _markerC = SpiritPoint(200, 200);
+  // 负坐标标记：自然笔迹坐标恒 ≥ 0，负值不可能自然出现；
+  // 且逐句纵向堆叠会平移 y，只有 x 保持可识别（按 x 匹配）。
+  static const _markerA = SpiritPoint(-10, -10);
+  static const _markerB = SpiritPoint(-100, -100);
+  static const _markerC = SpiritPoint(-200, -200);
 
   @override
   Future<ScriptResult> synthesize(
@@ -402,10 +404,11 @@ PaperSessionController _buildEmptySentenceController({
 );
 
 /// 检查笔画列表中是否包含指定坐标标记。
-bool _hasMarker(List<SpiritStroke> strokes, double x, double y) {
+/// 按标记 x 坐标匹配（标记为负值、彼此唯一；纵向堆叠只平移 y）。
+bool _hasMarker(List<SpiritStroke> strokes, double x) {
   for (final s in strokes) {
     for (final p in s.points) {
-      if (p.x == x && p.y == y) return true;
+      if (p.x == x) return true;
     }
   }
   return false;
@@ -1007,9 +1010,9 @@ void main() {
       // reply 不含第二句文本。
       expect(page!.reply, isNot(contains('第二句')));
       // spirit 不含 B 标记。
-      expect(_hasMarker(page.spirit ?? [], 100, 100), isFalse);
+      expect(_hasMarker(page.spirit ?? [], -100), isFalse);
       // spirit 含 A 标记。
-      expect(_hasMarker(page.spirit ?? [], 10, 10), isTrue);
+      expect(_hasMarker(page.spirit ?? [], -10), isTrue);
       // fade 前 visible（已淡出，验证归档即可）
       // 用户笔迹保留。
       expect(page.strokes, isNotEmpty);
@@ -1057,7 +1060,7 @@ void main() {
       final page2 = await _firstPage(repo, 10);
       expect(page2!.spirit ?? [], isNotEmpty);
       // B 标记不应出现在第二轮。
-      expect(_hasMarker(page2.spirit ?? [], 100, 100), isFalse);
+      expect(_hasMarker(page2.spirit ?? [], -100), isFalse);
       controller2.dispose();
       controller.dispose();
     });
@@ -1080,10 +1083,53 @@ void main() {
       final page = await _firstPage(repo, 10);
       expect(page, isNotNull);
       // 三句都已进入 visible 并归档（主通道只有首句文本，验证 spirit 标记）。
-      expect(_hasMarker(page!.spirit ?? [], 10, 10), isTrue);
-      expect(_hasMarker(page.spirit ?? [], 100, 100), isTrue);
-      expect(_hasMarker(page.spirit ?? [], 200, 200), isTrue);
+      expect(_hasMarker(page!.spirit ?? [], -10), isTrue);
+      expect(_hasMarker(page.spirit ?? [], -100), isTrue);
+      expect(_hasMarker(page.spirit ?? [], -200), isTrue);
       expect(page.strokes, isNotEmpty);
+
+      controller.dispose();
+    });
+
+    test('多句纵向堆叠：后句自然笔迹整体位于前句下方，不叠写', () async {
+      // 2026-07-16 真机反馈回归：每句合成坐标从 (0,0) 开始，
+      // 不加纵向偏移会让多句回应叠写在同一位置。
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final controller = _buildMarkerController(
+        repo: repo,
+        oracle: _mockThreeSentences,
+      );
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+
+      // 按标记把可见笔画分组（x==-10/-100/-200 分属 A/B/C），
+      // 自然笔迹坐标取 x ≥ 0 的点。
+      (double, double) naturalYRange(double markerX) {
+        var minY = double.infinity;
+        var maxY = -double.infinity;
+        for (final s in controller.replyStrokes) {
+          if (!s.points.any((p) => p.x == markerX)) continue;
+          for (final p in s.points) {
+            if (p.x < 0) continue;
+            if (p.y < minY) minY = p.y;
+            if (p.y > maxY) maxY = p.y;
+          }
+        }
+        return (minY, maxY);
+      }
+
+      final (aMin, aMax) = naturalYRange(-10);
+      final (bMin, bMax) = naturalYRange(-100);
+      final (cMin, _) = naturalYRange(-200);
+      expect(aMax, greaterThan(aMin), reason: 'A 句应有自然笔迹');
+      expect(bMin, greaterThan(aMax),
+          reason: 'B 句必须整体排在 A 句下方，不得叠写');
+      expect(cMin, greaterThan(bMax),
+          reason: 'C 句必须整体排在 B 句下方，不得叠写');
 
       controller.dispose();
     });
@@ -1110,16 +1156,16 @@ void main() {
           reason: '空 B 未被消费会让 StreamDone 永远挂起、卡在 replying');
 
       // visible 含 A、C 标记，B 无任何笔画（本来就空）。
-      expect(_hasMarker(controller.replyStrokes, 10, 10), isTrue);
-      expect(_hasMarker(controller.replyStrokes, 200, 200), isTrue);
-      expect(_hasMarker(controller.replyStrokes, 100, 100), isFalse);
+      expect(_hasMarker(controller.replyStrokes, -10), isTrue);
+      expect(_hasMarker(controller.replyStrokes, -200), isTrue);
+      expect(_hasMarker(controller.replyStrokes, -100), isFalse);
 
       // 归档正常落盘，spirit 含 A/C。
       await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
       final page = await _firstPage(repo, 10);
       expect(page, isNotNull);
-      expect(_hasMarker(page!.spirit ?? [], 10, 10), isTrue);
-      expect(_hasMarker(page.spirit ?? [], 200, 200), isTrue);
+      expect(_hasMarker(page!.spirit ?? [], -10), isTrue);
+      expect(_hasMarker(page.spirit ?? [], -200), isTrue);
 
       controller.dispose();
     });
@@ -1142,7 +1188,7 @@ void main() {
       expect(controller.state, SessionState.lingering);
 
       // 空 B 不产生任何可见笔画；A 正常写出。
-      expect(_hasMarker(controller.replyStrokes, 10, 10), isTrue);
+      expect(_hasMarker(controller.replyStrokes, -10), isTrue);
 
       // lingering 后正常淡出回 listening（多余的 SentenceWriteDone 会被
       // 状态机在 pending==0 时视为异常路径，卡住或提前翻态都会超时）。
@@ -1202,8 +1248,8 @@ void main() {
       controller.handlePenDown();
       // 断言打断后 visible 不含 B 标记。
       await _pumpUntil(() => controller.state == SessionState.fadingReply);
-      expect(_hasMarker(controller.replyStrokes, 100, 100), isFalse);
-      expect(_hasMarker(controller.replyStrokes, 10, 10), isTrue);
+      expect(_hasMarker(controller.replyStrokes, -100), isFalse);
+      expect(_hasMarker(controller.replyStrokes, -10), isTrue);
       await _pumpUntil(() => controller.state == SessionState.listening);
       controller.dispose();
     });

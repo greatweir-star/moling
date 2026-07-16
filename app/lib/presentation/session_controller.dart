@@ -150,7 +150,16 @@ class PaperSessionController extends SessionNotifier {
   /// 是否已完成首句合成（首句 → visible，后续句 → staged）。
   bool _firstSentenceDone = false;
 
-  /// 已合成但尚未开始绘制的后续句笔画（不可见，打断时丢弃）。
+  /// 下一句在回复区的纵向排版起点。每句独立从 (0,0) 合成，进入可见层
+  /// 时必须整体下移到上一句之下——否则多句叠写在同一位置
+  /// （2026-07-16 真机反馈：两句回应重叠覆盖）。
+  double _replyNextTop = 0;
+
+  /// 句与句之间的纵向间距（逻辑像素）。
+  static const double _sentenceGap = 10;
+
+  /// 已合成但尚未开始绘制的后续句笔画（不可见，打断时丢弃；
+  /// 坐标保持句内原始值，合并进可见层时才按 [_replyNextTop] 平移）。
   final List<SpiritStroke> _stagedStrokes = <SpiritStroke>[];
 
   /// 已合成但尚未开始绘制的后续句笔画时长。
@@ -448,9 +457,7 @@ class PaperSessionController extends SessionNotifier {
       if (result.strokes.isEmpty) {
         _sentenceEnds.add(_replyStrokes.length);
       } else {
-        _replyStrokes.addAll(result.strokes);
-        _replyDurations.addAll(result.strokes.map((s) => s.durationMs));
-        _sentenceEnds.add(_replyStrokes.length);
+        _appendToVisible(result.strokes);
       }
       _firstSentenceDone = true;
       _inflightSyntheses--;
@@ -561,6 +568,38 @@ class PaperSessionController extends SessionNotifier {
     }
   }
 
+  /// 把一句的笔画平移到 [_replyNextTop] 后追加进可见层，
+  /// 并把 [_replyNextTop] 推进到该句底部 + 句间距。
+  void _appendToVisible(List<SpiritStroke> strokes) {
+    final dy = _replyNextTop;
+    final translated = dy == 0
+        ? strokes
+        : strokes
+              .map(
+                (s) => SpiritStroke(
+                  points: s.points
+                      .map((p) => SpiritPoint(p.x, p.y + dy))
+                      .toList(),
+                  width: s.width,
+                  durationMs: s.durationMs,
+                ),
+              )
+              .toList();
+    _replyStrokes.addAll(translated);
+    _replyDurations.addAll(translated.map((s) => s.durationMs));
+    _sentenceEnds.add(_replyStrokes.length);
+
+    // 推进纵向起点：取本句自然笔迹（x ≥ 0；测试 marker 用负坐标标记，
+    // 不参与排版度量）的最大 y + 句间距。
+    var bottom = dy;
+    for (final s in translated) {
+      for (final p in s.points) {
+        if (p.x >= 0 && p.y > bottom) bottom = p.y;
+      }
+    }
+    _replyNextTop = bottom + _sentenceGap;
+  }
+
   /// 将 staged 中首条句子合并到可见笔画列表。
   ///
   /// 合并后更新 [_sentenceEnds] 边界，后续 staged 边界重算。
@@ -576,9 +615,7 @@ class PaperSessionController extends SessionNotifier {
       return;
     }
     final consumed = _stagedSentenceEnds.first;
-    _replyStrokes.addAll(_stagedStrokes.sublist(0, consumed));
-    _replyDurations.addAll(_stagedDurations.sublist(0, consumed));
-    _sentenceEnds.add(_replyStrokes.length);
+    _appendToVisible(_stagedStrokes.sublist(0, consumed));
 
     _stagedStrokes.removeRange(0, consumed);
     _stagedDurations.removeRange(0, consumed);
@@ -628,6 +665,7 @@ class PaperSessionController extends SessionNotifier {
     _replyStrokes.clear();
     _replyDurations.clear();
     _sentenceEnds.clear();
+    _replyNextTop = 0;
     _stagedStrokes.clear();
     _stagedDurations.clear();
     _stagedSentenceEnds.clear();

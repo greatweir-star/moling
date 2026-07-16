@@ -1,7 +1,7 @@
 name: moling_app
 description: 墨灵（MoLing）手写日记与纸间精灵 App
 publish_to: none
-version: 0.1.0+4
+version: 0.1.0+5
 
 environment:
   sdk: ^3.12.2
