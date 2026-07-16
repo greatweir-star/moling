@@ -11,6 +11,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:moling_app/core/divination/fortune_sticks.dart';
 import 'package:moling_app/core/models/session_state.dart';
 import 'package:moling_app/core/models/stroke.dart';
 import 'package:moling_app/core/page_raster/page_raster.dart';
@@ -223,6 +224,22 @@ class PaperSessionController extends SessionNotifier {
   /// 用户点击帮助：发 [HelpTap]（帮助态 ↔ 监听态切换）。
   void handleHelpTap() => _dispatch(const HelpTap());
 
+  /// 墨占求签已预约标记：下一次询墨改为本地起卦，不调用 Oracle。
+  bool _divinationArmed = false;
+
+  /// 求一签（菜单入口）。
+  ///
+  /// 纸上有字：立即以当前笔迹起卦（走饮墨 → 出签完整生命周期）；
+  /// 纸上无字：预约起卦——用户写下心中所问、停笔后自然触发。
+  /// 起卦为确定性算法（见 [FortuneSticks.pick]）：同页同日必得同签。
+  void requestDivination() {
+    _divinationArmed = true;
+    final bounds = _boundsOf(inkHandle.strokes);
+    if (bounds != null) {
+      _dispatch(IdleTimeout(inkBounds: bounds));
+    }
+  }
+
   /// 饮墨动画结束：发 [DrinkStageDone] 并回灌缓冲的 Oracle 事件。
   void onDrinkStageDone() {
     _dispatch(const DrinkStageDone());
@@ -338,6 +355,24 @@ class PaperSessionController extends SessionNotifier {
   static const int _recentDialogueLimit = 4;
 
   Future<void> _executeAskOracle(String pngBase64) async {
+    // 墨占求签：拦截本次询墨，以饮墨前快照的笔迹本地起卦。
+    // 事件走 _ingest 原路（饮墨中缓冲、thinking 回灌），生命周期与
+    // 真实 Oracle 回应完全一致；不发网络请求。
+    if (_divinationArmed) {
+      _divinationArmed = false;
+      final f = FortuneSticks.pick(
+        strokes: _snapshot ?? inkHandle.strokes,
+        date: DateTime.now(),
+      );
+      _ingest(InkReceived('第${f.number}签 · ${f.grade}'));
+      for (final line in f.poem) {
+        _ingest(InkReceived(line));
+      }
+      _ingest(InkReceived('解曰：${f.interpretation}'));
+      _ingest(const TranscriptReceived('【求签】'));
+      _ingest(const StreamDone());
+      return;
+    }
     unawaited(_oracleSub?.cancel());
     // 携带真实记忆上下文：目录让精灵能用 ⟦show:N⟧ 唤回旧页，
     // 近期对话让回应有延续感。读取失败不阻塞询墨（无上下文也能回应）。

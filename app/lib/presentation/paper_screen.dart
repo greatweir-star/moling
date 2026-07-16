@@ -211,6 +211,7 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
                   _inkKey.currentState?.clear();
                 },
                 onHelp: () => _controller.handleHelpTap(),
+                onDivine: () => _controller.requestDivination(),
               ),
             ),
           ],
@@ -368,10 +369,17 @@ class _GuideOverlay extends StatelessWidget {
 }
 
 class _MenuButton extends StatelessWidget {
-  const _MenuButton({required this.onClear, required this.onHelp});
+  const _MenuButton({
+    required this.onClear,
+    required this.onHelp,
+    required this.onDivine,
+  });
 
   final VoidCallback onClear;
   final VoidCallback onHelp;
+
+  /// 墨占求签入口。
+  final VoidCallback onDivine;
 
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
@@ -390,6 +398,8 @@ class _MenuButton extends StatelessWidget {
         elevation: 4,
         onSelected: (value) {
           switch (value) {
+            case 'divine':
+              onDivine();
             case 'clear':
               onClear();
             case 'help':
@@ -397,6 +407,27 @@ class _MenuButton extends StatelessWidget {
           }
         },
         itemBuilder: (context) => [
+          const PopupMenuItem(
+            value: 'divine',
+            child: ListTile(
+              leading: Icon(
+                Icons.brightness_3_outlined,
+                color: MoLingTheme.paperTextDim,
+              ),
+              title: Text(
+                '求一签',
+                style: TextStyle(color: MoLingTheme.paperText),
+              ),
+              subtitle: Text(
+                '写下所问后停笔，墨灵以你的笔迹起卦',
+                style: TextStyle(
+                  color: MoLingTheme.paperTextDim,
+                  fontSize: 11,
+                ),
+              ),
+              dense: true,
+            ),
+          ),
           const PopupMenuItem(
             value: 'clear',
             child: ListTile(

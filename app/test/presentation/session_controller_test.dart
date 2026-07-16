@@ -1348,6 +1348,88 @@ void main() {
     });
   });
 
+  group('墨占求签（本地起卦，不调用 Oracle）', () {
+    test('有字求签：立即起卦→签文写出→归档，Oracle 零调用', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final recorder = _RecordingOracleClient(_mockLoop);
+      final controller = _buildController(repo: repo, oracle: recorder);
+
+      // 纸上已有字（FakeInkLayerHandle 预置一笔）→ 菜单求签立即起卦。
+      controller.requestDivination();
+      await _pumpUntil(() => controller.state == SessionState.drinking);
+      controller.onDrinkStageDone();
+
+      // 签文四句（签题/两行签诗/解语）逐句写出 → lingering。
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      expect(controller.replyStrokes, isNotEmpty);
+      // 全程未调用 Oracle。
+      expect(recorder.catalogs, isEmpty);
+
+      // 归档为一页：transcript 为【求签】，reply 为签题。
+      await _pumpUntilAsync(() async => (await repo.catalog(10)).isNotEmpty);
+      final page = await _firstPage(repo, 10);
+      expect(page!.transcript, '【求签】');
+      expect(page.reply, contains('签'));
+      expect(page.spirit ?? [], isNotEmpty);
+
+      controller.dispose();
+    });
+
+    test('无字求签：预约后写字停笔自然起卦', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final recorder = _RecordingOracleClient(_mockLoop);
+      final controller = _buildController(repo: repo, oracle: recorder);
+      final ink = controller.inkHandle as FakeInkLayerHandle;
+
+      // 空白页求签：只预约，不切态。
+      ink.clear();
+      controller.requestDivination();
+      expect(controller.state, SessionState.listening);
+
+      // 写下所问 → 停笔 → idle → 起卦。
+      ink.restore(_seedStrokes());
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      expect(recorder.catalogs, isEmpty, reason: '求签轮不得调用 Oracle');
+      final page = await _firstPage(repo, 10);
+      expect(page!.transcript, '【求签】');
+
+      controller.dispose();
+    });
+
+    test('求签轮结束后恢复正常询墨（armed 只消费一次）', () async {
+      final dir = await Directory.systemTemp.createTemp('moling-test-');
+      final repo = await _openRepo(dir);
+      final recorder = _RecordingOracleClient(_mockLoop);
+      final controller = _buildController(repo: repo, oracle: recorder);
+
+      controller.requestDivination();
+      await _pumpUntil(() => controller.state == SessionState.drinking);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => controller.state == SessionState.lingering);
+      expect(recorder.catalogs, isEmpty);
+
+      // 回到 listening，第二轮正常书写 → 应真实调用 Oracle。
+      controller.handlePenDown();
+      await _pumpUntil(() => controller.state == SessionState.listening);
+      (controller.inkHandle as FakeInkLayerHandle).restore(_seedStrokes());
+      controller.handlePenDown();
+      controller.handlePenUp();
+      await _waitDrinking(controller);
+      controller.onDrinkStageDone();
+      await _pumpUntil(() => recorder.catalogs.isNotEmpty);
+      expect(recorder.catalogs, hasLength(1), reason: '正常轮恢复询墨');
+
+      controller.dispose();
+    });
+  });
+
   group('记忆上下文接线（commit 携带 catalog + recentPages）', () {
     test('首轮空上下文；次轮携带首轮归档的目录与近期对话', () async {
       final dir = await Directory.systemTemp.createTemp('moling-test-');
