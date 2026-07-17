@@ -18,13 +18,23 @@ class InkLayer extends StatefulWidget {
   /// [engine] 可选；若省略则在内部持有一个新的 [InkEngine]。
   /// [onStrokeEnded] 在一笔完成（被引擎接受）后回调，供上层 Controller
   /// 得知；本层内部不持有 Controller。
-  const InkLayer({super.key, this.engine, this.onStrokeEnded});
+  /// [drinkProgress] 为饮墨进度（0 未饮，1 饮尽）；非零时按书写顺序
+  /// 逆向回吸笔迹（见 [InkPainter.drinkProgress]）。
+  const InkLayer({
+    super.key,
+    this.engine,
+    this.onStrokeEnded,
+    this.drinkProgress,
+  });
 
   /// 注入的书写引擎（可空，省略时内部创建）。
   final InkEngine? engine;
 
   /// 一笔完成后的回调（引擎接受该笔时触发）。
   final void Function(Stroke)? onStrokeEnded;
+
+  /// 饮墨进度通知（可空 = 永不饮墨）。
+  final ValueNotifier<double>? drinkProgress;
 
   @override
   State<InkLayer> createState() => InkLayerState();
@@ -157,7 +167,10 @@ class InkLayerState extends State<InkLayer> {
           painter: InkPainter(
             strokes: _displayStrokes,
             current: _liveSamples,
-            repaint: _repaint,
+            repaint: widget.drinkProgress == null
+                ? _repaint
+                : Listenable.merge([_repaint, widget.drinkProgress]),
+            drinkProgress: widget.drinkProgress,
           ),
           size: Size.infinite,
         ),

@@ -47,17 +47,18 @@ class _PaperCanvas extends ConsumerStatefulWidget {
 }
 
 class _PaperCanvasState extends ConsumerState<_PaperCanvas>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final PaperSessionController _controller;
   final GlobalKey<InkLayerState> _inkKey = GlobalKey<InkLayerState>();
   final ValueNotifier<double> _progress = ValueNotifier<double>(0);
   final ValueNotifier<double> _opacity = ValueNotifier<double>(1);
 
-  /// 用户笔迹层不透明度：饮墨时 1→0（纸把字"喝掉"），其余时刻恢复 1。
-  final ValueNotifier<double> _inkOpacity = ValueNotifier<double>(1);
+  /// 饮墨进度（0 未饮 → 1 饮尽）：驱动 InkPainter 的逐笔回吸动画。
+  final ValueNotifier<double> _drinkProgress = ValueNotifier<double>(0);
   final ValueNotifier<SessionState> _state =
       ValueNotifier<SessionState>(SessionState.listening);
   late final AnimationController _breath;
+  late final AnimationController _drinkAnim;
   bool _showGuide = true;
 
   Timer? _drinkTimer;
@@ -80,30 +81,42 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     )..repeat(reverse: true);
+    // 饮墨回吸动画：1000ms 内笔迹按书写顺序倒放被纸吸回，
+    // easeIn 让起始徐缓、尾段加速，像墨被越吸越快。
+    _drinkAnim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    );
+    _drinkAnim.addListener(() {
+      _drinkProgress.value =
+          Curves.easeIn.transform(_drinkAnim.value);
+    });
   }
 
   void _onControllerChanged() {
     final previous = _state.value;
     _state.value = _controller.state;
-    // 进入饮墨态：纸面开始"喝墨"——笔迹随 _inkOpacity 渐隐（1→0），
-    // 1100ms 后触发 onDrinkStageDone 过渡到 thinking 态。
+    // 进入饮墨态：纸面开始"喝墨"——笔迹逐笔倒放回吸（drinkProgress
+    // 0→1），1100ms 后触发 onDrinkStageDone 过渡到 thinking 态。
     if (_controller.state == SessionState.drinking &&
         previous != SessionState.drinking) {
-      _inkOpacity.value = 0;
+      _drinkAnim.forward(from: 0);
       _drinkTimer?.cancel();
       _drinkTimer = Timer(const Duration(milliseconds: 1100), () {
         _controller.onDrinkStageDone();
       });
     }
-    // 退出饮墨态时取消待发 Timer。
+    // 退出饮墨态时取消待发 Timer 与回吸动画。
     if (previous == SessionState.drinking &&
         _controller.state != SessionState.drinking) {
       _drinkTimer?.cancel();
       _drinkTimer = null;
       // 饮墨完成时控制器已通过 InkLayerHandle 清空被喝下的笔迹；
-      // 取消饮墨时控制器已恢复快照。此处只需恢复不透明度，
-      // 让新写的字（或恢复的笔迹）立即可见。
-      _inkOpacity.value = 1;
+      // 取消饮墨时控制器已恢复快照。此处复位回吸进度，
+      // 让新写的字（或恢复的笔迹）立即完整可见。
+      _drinkAnim.stop();
+      _drinkAnim.value = 0;
+      _drinkProgress.value = 0;
     }
   }
 
@@ -111,10 +124,11 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
   void dispose() {
     _drinkTimer?.cancel();
     _breath.dispose();
+    _drinkAnim.dispose();
     _controller.dispose();
     _progress.dispose();
     _opacity.dispose();
-    _inkOpacity.dispose();
+    _drinkProgress.dispose();
     _state.dispose();
     super.dispose();
   }
@@ -144,20 +158,10 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
             const _PaperBackground(),
             // 烛光晕影：纸张四角轻微压暗，营造烛光下夜写的氛围。
             const _VignetteLayer(),
-            // 手写笔迹层：饮墨时随 _inkOpacity 渐隐（纸把字"喝掉"），
-            // 取消饮墨立即恢复；饮墨完成后清空，回应写在干净纸面上。
-            ValueListenableBuilder<double>(
-              valueListenable: _inkOpacity,
-              builder: (context, inkOpacity, child) => AnimatedOpacity(
-                opacity: inkOpacity,
-                duration: inkOpacity < 1
-                    ? const Duration(milliseconds: 1000)
-                    : Duration.zero,
-                curve: Curves.easeInCubic,
-                child: child,
-              ),
-              child: InkLayer(key: _inkKey),
-            ),
+            // 手写笔迹层：饮墨时笔迹按书写顺序被纸逐笔"吸"回
+            // （drinkProgress 驱动 InkPainter 倒放回吸），取消饮墨立即
+            // 复原；饮墨完成后清空，回应写在干净纸面上。
+            InkLayer(key: _inkKey, drinkProgress: _drinkProgress),
             ListenableBuilder(
               listenable: _state,
               builder: (context, _) => _BreathLayer(

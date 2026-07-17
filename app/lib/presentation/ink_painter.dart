@@ -18,6 +18,7 @@ class InkPainter extends CustomPainter {
     required this.strokes,
     required this.current,
     required this.repaint,
+    this.drinkProgress,
   }) : super(repaint: repaint);
 
   /// 已完成的笔画列表（原地修改，绘制时取最新）。
@@ -28,6 +29,13 @@ class InkPainter extends CustomPainter {
 
   /// 独立重绘通知。
   final Listenable repaint;
+
+  /// 饮墨进度（0 未饮 → 1 饮尽）。
+  ///
+  /// 非零时纸面开始"喝墨"：笔迹按书写顺序**倒放回吸**——最后写的
+  /// 一笔最先被吸走，每一笔从笔尾向笔头退去，像墨迹被纸吸回。
+  /// （此前仅整体淡出，真机反馈"看不到饮墨动画"。）
+  final ValueNotifier<double>? drinkProgress;
 
   /// 实时笔迹的近似宽度（落笔完成前尚无算好的宽度）。
   static const double _liveWidth = 4;
@@ -42,17 +50,30 @@ class InkPainter extends CustomPainter {
   }
 
   void _drawStrokes(Canvas canvas, List<Stroke> strokes) {
-    for (final stroke in strokes) {
+    // 饮墨回吸：progress ∈ (0,1] 时按书写顺序倒放。
+    // 可见"笔数"= (1-p)*n：最后写的笔先被吸走；边界那一笔按长度
+    // 比例从笔尾向笔头退去。
+    final p = (drinkProgress?.value ?? 0).clamp(0.0, 1.0);
+    final visibleUnits =
+        p <= 0 ? strokes.length.toDouble() : (1 - p) * strokes.length;
+    final fullCount = visibleUnits.floor();
+    final partialFrac = visibleUnits - fullCount;
+
+    for (var idx = 0; idx < strokes.length; idx++) {
+      if (p > 0 && idx > fullCount) break;
+      final reveal = (p > 0 && idx == fullCount) ? partialFrac : 1.0;
+      if (reveal <= 0) continue;
+      final stroke = strokes[idx];
       final points = stroke.points;
       if (points.isEmpty) {
         continue;
       }
       if (points.length == 1) {
-        final p = points.first;
+        final pt = points.first;
         final dot = Paint()
           ..color = _inkColor
           ..style = PaintingStyle.fill;
-        canvas.drawCircle(Offset(p.x, p.y), p.width / 2, dot);
+        canvas.drawCircle(Offset(pt.x, pt.y), pt.width / 2, dot);
         continue;
       }
       final paint = Paint()
@@ -60,11 +81,50 @@ class InkPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round;
-      for (var i = 0; i < points.length - 1; i++) {
-        final a = points[i];
-        final b = points[i + 1];
-        paint.strokeWidth = (a.width + b.width) / 2;
+      if (reveal >= 1) {
+        for (var i = 0; i < points.length - 1; i++) {
+          final a = points[i];
+          final b = points[i + 1];
+          paint.strokeWidth = (a.width + b.width) / 2;
+          canvas.drawLine(Offset(a.x, a.y), Offset(b.x, b.y), paint);
+        }
+      } else {
+        _drawPartial(canvas, paint, points, reveal);
+      }
+    }
+  }
+
+  /// 按折线长度比例绘制前 [reveal] 段（从笔头保留、笔尾退去）。
+  void _drawPartial(
+    Canvas canvas,
+    Paint paint,
+    List<StrokePoint> points,
+    double reveal,
+  ) {
+    var total = 0.0;
+    for (var i = 0; i < points.length - 1; i++) {
+      total += (points[i + 1].x - points[i].x).abs() +
+          (points[i + 1].y - points[i].y).abs();
+    }
+    if (total <= 0) return;
+    final target = total * reveal;
+    var drawn = 0.0;
+    for (var i = 0; i < points.length - 1; i++) {
+      final a = points[i];
+      final b = points[i + 1];
+      paint.strokeWidth = (a.width + b.width) / 2;
+      final seg = (b.x - a.x).abs() + (b.y - a.y).abs();
+      if (seg <= 0 || drawn + seg <= target) {
         canvas.drawLine(Offset(a.x, a.y), Offset(b.x, b.y), paint);
+        drawn += seg;
+      } else {
+        final r = (target - drawn) / seg;
+        canvas.drawLine(
+          Offset(a.x, a.y),
+          Offset(a.x + (b.x - a.x) * r, a.y + (b.y - a.y) * r),
+          paint,
+        );
+        break;
       }
     }
   }
