@@ -40,17 +40,19 @@ jobs:
         working-directory: app
       - name: Rename APK and compute SHA-256
         run: |
+          VERSION=$(grep '^version:' app/pubspec.yaml | awk '{print $2}')
+          echo "MOLING_VERSION=$VERSION" >> "$GITHUB_ENV"
           cp app/build/app/outputs/flutter-apk/app-debug.apk \
-            moling-0.1.0+2-normal-debug.apk
-          sha256sum moling-0.1.0+2-normal-debug.apk \
-            > moling-0.1.0+2-normal-debug.apk.sha256
-          cat moling-0.1.0+2-normal-debug.apk.sha256
+            "moling-$VERSION-normal-debug.apk"
+          sha256sum "moling-$VERSION-normal-debug.apk" \
+            > "moling-$VERSION-normal-debug.apk.sha256"
+          cat "moling-$VERSION-normal-debug.apk.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: moling-normal-debug-${{ github.sha }}
           path: |
-            moling-0.1.0+2-normal-debug.apk
-            moling-0.1.0+2-normal-debug.apk.sha256
+            moling-${{ env.MOLING_VERSION }}-normal-debug.apk
+            moling-${{ env.MOLING_VERSION }}-normal-debug.apk.sha256
 
   build-android-interrupt:
     runs-on: ubuntu-latest
@@ -67,17 +69,19 @@ jobs:
         working-directory: app
       - name: Rename APK and compute SHA-256
         run: |
+          VERSION=$(grep '^version:' app/pubspec.yaml | awk '{print $2}')
+          echo "MOLING_VERSION=$VERSION" >> "$GITHUB_ENV"
           cp app/build/app/outputs/flutter-apk/app-debug.apk \
-            moling-0.1.0+2-interrupt-debug.apk
-          sha256sum moling-0.1.0+2-interrupt-debug.apk \
-            > moling-0.1.0+2-interrupt-debug.apk.sha256
-          cat moling-0.1.0+2-interrupt-debug.apk.sha256
+            "moling-$VERSION-interrupt-debug.apk"
+          sha256sum "moling-$VERSION-interrupt-debug.apk" \
+            > "moling-$VERSION-interrupt-debug.apk.sha256"
+          cat "moling-$VERSION-interrupt-debug.apk.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: moling-interrupt-debug-${{ github.sha }}
           path: |
-            moling-0.1.0+2-interrupt-debug.apk
-            moling-0.1.0+2-interrupt-debug.apk.sha256
+            moling-${{ env.MOLING_VERSION }}-interrupt-debug.apk
+            moling-${{ env.MOLING_VERSION }}-interrupt-debug.apk.sha256
 
   build-android-memory:
     runs-on: ubuntu-latest
@@ -94,17 +98,19 @@ jobs:
         working-directory: app
       - name: Rename APK and compute SHA-256
         run: |
+          VERSION=$(grep '^version:' app/pubspec.yaml | awk '{print $2}')
+          echo "MOLING_VERSION=$VERSION" >> "$GITHUB_ENV"
           cp app/build/app/outputs/flutter-apk/app-debug.apk \
-            moling-0.1.0+2-memory-debug.apk
-          sha256sum moling-0.1.0+2-memory-debug.apk \
-            > moling-0.1.0+2-memory-debug.apk.sha256
-          cat moling-0.1.0+2-memory-debug.apk.sha256
+            "moling-$VERSION-memory-debug.apk"
+          sha256sum "moling-$VERSION-memory-debug.apk" \
+            > "moling-$VERSION-memory-debug.apk.sha256"
+          cat "moling-$VERSION-memory-debug.apk.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: moling-memory-debug-${{ github.sha }}
           path: |
-            moling-0.1.0+2-memory-debug.apk
-            moling-0.1.0+2-memory-debug.apk.sha256
+            moling-${{ env.MOLING_VERSION }}-memory-debug.apk
+            moling-${{ env.MOLING_VERSION }}-memory-debug.apk.sha256
 
   build-ios:
     runs-on: macos-latest
@@ -117,13 +123,30 @@ jobs:
           flutter-version: 3.44.5
       - run: flutter pub get
         working-directory: app
-      - run: flutter build ios --debug --no-codesign
+      # release 构建（iPhone + iPad 通用，TARGETED_DEVICE_FAMILY=1,2）；
+      # runner 无签名证书，--no-codesign 产出未签名 .app。
+      - run: flutter build ios --release --no-codesign
         working-directory: app
-      - name: Package unsigned .app
+      - name: Package unsigned .app and .ipa
         run: |
+          VERSION=$(grep '^version:' app/pubspec.yaml | awk '{print $2}')
+          echo "MOLING_VERSION=$VERSION" >> "$GITHUB_ENV"
           cd app/build/ios/iphoneos
-          zip -r ../../../../moling-0.1.0+2-ios-unsigned.zip Runner.app
+          zip -qr "../../../../moling-$VERSION-ios-unsigned.zip" Runner.app
+          # 未签名 IPA：Payload/Runner.app 结构，供 Sideloadly/AltStore
+          # 用用户自己的 Apple ID 重签名后安装到 iPhone/iPad。
+          mkdir Payload
+          cp -R Runner.app Payload/
+          zip -qr "../../../../moling-$VERSION-unsigned.ipa" Payload
+          cd ../../../..
+          shasum -a 256 "moling-$VERSION-ios-unsigned.zip" > "moling-$VERSION-ios-unsigned.zip.sha256"
+          shasum -a 256 "moling-$VERSION-unsigned.ipa" > "moling-$VERSION-unsigned.ipa.sha256"
+          cat ./*.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: moling-ios-unsigned-${{ github.sha }}
-          path: moling-0.1.0+2-ios-unsigned.zip
+          path: |
+            moling-${{ env.MOLING_VERSION }}-ios-unsigned.zip
+            moling-${{ env.MOLING_VERSION }}-ios-unsigned.zip.sha256
+            moling-${{ env.MOLING_VERSION }}-unsigned.ipa
+            moling-${{ env.MOLING_VERSION }}-unsigned.ipa.sha256
