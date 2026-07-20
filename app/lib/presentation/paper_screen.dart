@@ -55,8 +55,9 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
 
   /// 饮墨进度（0 未饮 → 1 饮尽）：驱动 InkPainter 的逐笔回吸动画。
   final ValueNotifier<double> _drinkProgress = ValueNotifier<double>(0);
-  final ValueNotifier<SessionState> _state =
-      ValueNotifier<SessionState>(SessionState.listening);
+  final ValueNotifier<SessionState> _state = ValueNotifier<SessionState>(
+    SessionState.listening,
+  );
   late final AnimationController _breath;
   late final AnimationController _drinkAnim;
   bool _showGuide = true;
@@ -81,28 +82,29 @@ class _PaperCanvasState extends ConsumerState<_PaperCanvas>
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     )..repeat(reverse: true);
-    // 饮墨回吸动画：1000ms 内笔迹按书写顺序倒放被纸吸回，
-    // easeIn 让起始徐缓、尾段加速，像墨被越吸越快。
+    // 饮墨三幕动画（唤醒→吸饮→归寂，详见 InkPainter.drinkProgress）：
+    // 线性输出 2300ms，分幕与缓动映射在绘制器内完成；
+    // 总长须 < 状态机 _drinkTimeout(2400ms，见 session_state_machine.dart)，
+    // 否则状态机自己的兜底超时会先切态，UI 动画被腰斩。
     _drinkAnim = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1000),
+      duration: const Duration(milliseconds: 2300),
     );
     _drinkAnim.addListener(() {
-      _drinkProgress.value =
-          Curves.easeIn.transform(_drinkAnim.value);
+      _drinkProgress.value = _drinkAnim.value;
     });
   }
 
   void _onControllerChanged() {
     final previous = _state.value;
     _state.value = _controller.state;
-    // 进入饮墨态：纸面开始"喝墨"——笔迹逐笔倒放回吸（drinkProgress
-    // 0→1），1100ms 后触发 onDrinkStageDone 过渡到 thinking 态。
+    // 进入饮墨态：纸面开始"喝墨"——三幕回吸仪式（drinkProgress 0→1），
+    // 2300ms 后触发 onDrinkStageDone 过渡到 thinking 态。
     if (_controller.state == SessionState.drinking &&
         previous != SessionState.drinking) {
       _drinkAnim.forward(from: 0);
       _drinkTimer?.cancel();
-      _drinkTimer = Timer(const Duration(milliseconds: 1100), () {
+      _drinkTimer = Timer(const Duration(milliseconds: 2300), () {
         _controller.onDrinkStageDone();
       });
     }
@@ -247,10 +249,8 @@ class _PaperPlaceholder extends StatelessWidget {
   const _PaperPlaceholder();
 
   @override
-  Widget build(BuildContext context) => const ColoredBox(
-        color: MoLingTheme.parchment,
-        child: SizedBox.expand(),
-      );
+  Widget build(BuildContext context) =>
+      const ColoredBox(color: MoLingTheme.parchment, child: SizedBox.expand());
 }
 
 class _PaperBackground extends StatelessWidget {
@@ -258,11 +258,11 @@ class _PaperBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const SizedBox.expand(
-        child: Image(
-          image: AssetImage('assets/background_b.png'),
-          fit: BoxFit.cover,
-        ),
-      );
+    child: Image(
+      image: AssetImage('assets/background_b.png'),
+      fit: BoxFit.cover,
+    ),
+  );
 }
 
 /// 烛光晕影层：中心透明、四周轻微压暗的径向渐变，
@@ -272,21 +272,21 @@ class _VignetteLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const IgnorePointer(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              radius: 1.15,
-              colors: [
-                Color(0x00000000),
-                Color(0x00000000),
-                MoLingTheme.vignetteEdge,
-              ],
-              stops: [0, 0.62, 1],
-            ),
-          ),
-          child: SizedBox.expand(),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          radius: 1.15,
+          colors: [
+            Color(0x00000000),
+            Color(0x00000000),
+            MoLingTheme.vignetteEdge,
+          ],
+          stops: [0, 0.62, 1],
         ),
-      );
+      ),
+      child: SizedBox.expand(),
+    ),
+  );
 }
 
 class _GuideOverlay extends StatelessWidget {
@@ -296,80 +296,75 @@ class _GuideOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
-        ignoring: false,
-        child: ColoredBox(
-          color: MoLingTheme.nightIndigo,
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 40),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // 标题带一层灵墨辉光，与精灵回应的灵墨呼应。
-                  const Text(
-                    '墨灵',
-                    style: TextStyle(
-                      color: MoLingTheme.candleGold,
-                      fontSize: 46,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 10,
-                      shadows: [
-                        Shadow(
-                          color: MoLingTheme.spiritGlow,
-                          blurRadius: 24,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    '点击开始书写，然后在纸上落笔',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: MoLingTheme.candleGoldDim,
-                      fontSize: 18,
-                      height: 1.5,
-                    ),
-                  ),
-                  const SizedBox(height: 40),
-                  SizedBox(
-                    width: 180,
-                    height: 52,
-                    child: ElevatedButton(
-                      onPressed: onStart,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: MoLingTheme.guideButton,
-                        foregroundColor: MoLingTheme.paperFace,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(26),
-                          side: const BorderSide(
-                            color: MoLingTheme.candleGoldDim,
-                          ),
-                        ),
-                        elevation: 6,
-                        shadowColor: MoLingTheme.spiritGlow,
-                      ),
-                      child: const Text(
-                        '开始书写',
-                        style: TextStyle(fontSize: 18, letterSpacing: 4),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                  Text(
-                    '用手指在屏幕上书写，墨灵会感应你的笔迹',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: MoLingTheme.candleGoldDim.withValues(alpha: 0.7),
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
+    ignoring: false,
+    child: ColoredBox(
+      color: MoLingTheme.nightIndigo,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 40),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 标题带一层灵墨辉光，与精灵回应的灵墨呼应。
+              const Text(
+                '墨灵',
+                style: TextStyle(
+                  color: MoLingTheme.candleGold,
+                  fontSize: 46,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 10,
+                  shadows: [
+                    Shadow(color: MoLingTheme.spiritGlow, blurRadius: 24),
+                  ],
+                ),
               ),
-            ),
+              const SizedBox(height: 20),
+              const Text(
+                '点击开始书写，然后在纸上落笔',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: MoLingTheme.candleGoldDim,
+                  fontSize: 18,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 40),
+              SizedBox(
+                width: 180,
+                height: 52,
+                child: ElevatedButton(
+                  onPressed: onStart,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: MoLingTheme.guideButton,
+                    foregroundColor: MoLingTheme.paperFace,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(26),
+                      side: const BorderSide(color: MoLingTheme.candleGoldDim),
+                    ),
+                    elevation: 6,
+                    shadowColor: MoLingTheme.spiritGlow,
+                  ),
+                  child: const Text(
+                    '开始书写',
+                    style: TextStyle(fontSize: 18, letterSpacing: 4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 32),
+              Text(
+                '用手指在屏幕上书写，墨灵会感应你的笔迹',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: MoLingTheme.candleGoldDim.withValues(alpha: 0.7),
+                  fontSize: 13,
+                ),
+              ),
+            ],
           ),
         ),
-      );
+      ),
+    ),
+  );
 }
 
 class _MenuButton extends StatelessWidget {
@@ -387,103 +382,80 @@ class _MenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
-        icon: const Icon(
-          Icons.auto_awesome,
-          color: MoLingTheme.paperTextDim,
-          size: 24,
+    icon: const Icon(
+      Icons.auto_awesome,
+      color: MoLingTheme.paperTextDim,
+      size: 24,
+    ),
+    color: MoLingTheme.paperFace,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: BorderSide(color: MoLingTheme.candleGoldDim.withValues(alpha: 0.5)),
+    ),
+    elevation: 4,
+    onSelected: (value) {
+      switch (value) {
+        case 'divine':
+          onDivine();
+        case 'clear':
+          onClear();
+        case 'help':
+          onHelp();
+      }
+    },
+    itemBuilder: (context) => [
+      const PopupMenuItem(
+        value: 'divine',
+        child: ListTile(
+          leading: Icon(
+            Icons.brightness_3_outlined,
+            color: MoLingTheme.paperTextDim,
+          ),
+          title: Text('求一签', style: TextStyle(color: MoLingTheme.paperText)),
+          subtitle: Text(
+            '写下所问后停笔，墨灵以你的笔迹起卦',
+            style: TextStyle(color: MoLingTheme.paperTextDim, fontSize: 11),
+          ),
+          dense: true,
         ),
-        color: MoLingTheme.paperFace,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(
-            color: MoLingTheme.candleGoldDim.withValues(alpha: 0.5),
-          ),
+      ),
+      const PopupMenuItem(
+        value: 'clear',
+        child: ListTile(
+          leading: Icon(Icons.delete_outline, color: MoLingTheme.paperTextDim),
+          title: Text('清空本页', style: TextStyle(color: MoLingTheme.paperText)),
+          dense: true,
         ),
-        elevation: 4,
-        onSelected: (value) {
-          switch (value) {
-            case 'divine':
-              onDivine();
-            case 'clear':
-              onClear();
-            case 'help':
-              onHelp();
-          }
-        },
-        itemBuilder: (context) => [
-          const PopupMenuItem(
-            value: 'divine',
-            child: ListTile(
-              leading: Icon(
-                Icons.brightness_3_outlined,
-                color: MoLingTheme.paperTextDim,
-              ),
-              title: Text(
-                '求一签',
-                style: TextStyle(color: MoLingTheme.paperText),
-              ),
-              subtitle: Text(
-                '写下所问后停笔，墨灵以你的笔迹起卦',
-                style: TextStyle(
-                  color: MoLingTheme.paperTextDim,
-                  fontSize: 11,
-                ),
-              ),
-              dense: true,
-            ),
-          ),
-          const PopupMenuItem(
-            value: 'clear',
-            child: ListTile(
-              leading: Icon(
-                Icons.delete_outline,
-                color: MoLingTheme.paperTextDim,
-              ),
-              title: Text(
-                '清空本页',
-                style: TextStyle(color: MoLingTheme.paperText),
-              ),
-              dense: true,
-            ),
-          ),
-          const PopupMenuItem(
-            value: 'help',
-            child: ListTile(
-              leading: Icon(
-                Icons.info_outline,
-                color: MoLingTheme.paperTextDim,
-              ),
-              title: Text(
-                '显示操作说明',
-                style: TextStyle(color: MoLingTheme.paperText),
-              ),
-              dense: true,
-            ),
-          ),
-        ],
-      );
+      ),
+      const PopupMenuItem(
+        value: 'help',
+        child: ListTile(
+          leading: Icon(Icons.info_outline, color: MoLingTheme.paperTextDim),
+          title: Text('显示操作说明', style: TextStyle(color: MoLingTheme.paperText)),
+          dense: true,
+        ),
+      ),
+    ],
+  );
 }
 
 class _BreathLayer extends StatelessWidget {
-  const _BreathLayer({
-    required this.visible,
-    required this.breath,
-  });
+  const _BreathLayer({required this.visible, required this.breath});
 
   final bool visible;
   final Animation<double> breath;
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 400),
-          opacity: visible ? 1 : 0,
-          child: FadeTransition(
-            opacity: breath,
-            child: const Center(child: _BreathDot()),
-          ),
-        ),
-      );
+    child: AnimatedOpacity(
+      duration: const Duration(milliseconds: 400),
+      opacity: visible ? 1 : 0,
+      child: FadeTransition(
+        opacity: breath,
+        child: const Center(child: _BreathDot()),
+      ),
+    ),
+  );
 }
 
 class _BreathDot extends StatelessWidget {
@@ -491,27 +463,27 @@ class _BreathDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        width: 14,
-        height: 14,
-        decoration: const BoxDecoration(
-          color: MoLingTheme.breathCore,
-          shape: BoxShape.circle,
-          boxShadow: [
-            // 内晕：灵墨微光。
-            BoxShadow(
-              color: MoLingTheme.breathHalo,
-              blurRadius: 20,
-              spreadRadius: 8,
-            ),
-            // 外晕：更大更淡，像灵在纸下呼吸。
-            BoxShadow(
-              color: MoLingTheme.breathHalo,
-              blurRadius: 44,
-              spreadRadius: 20,
-            ),
-          ],
+    width: 14,
+    height: 14,
+    decoration: const BoxDecoration(
+      color: MoLingTheme.breathCore,
+      shape: BoxShape.circle,
+      boxShadow: [
+        // 内晕：灵墨微光。
+        BoxShadow(
+          color: MoLingTheme.breathHalo,
+          blurRadius: 20,
+          spreadRadius: 8,
         ),
-      );
+        // 外晕：更大更淡，像灵在纸下呼吸。
+        BoxShadow(
+          color: MoLingTheme.breathHalo,
+          blurRadius: 44,
+          spreadRadius: 20,
+        ),
+      ],
+    ),
+  );
 }
 
 class _MemoryPainter extends CustomPainter {
@@ -587,38 +559,35 @@ class _HelpCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ColoredBox(
-        color: MoLingTheme.parchment.withValues(alpha: 0.8),
-        child: Center(
-          child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 32),
-            padding: const EdgeInsets.symmetric(
-              horizontal: 28,
-              vertical: 24,
+    color: MoLingTheme.parchment.withValues(alpha: 0.8),
+    child: Center(
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 32),
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        decoration: BoxDecoration(
+          color: MoLingTheme.paperFace,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: MoLingTheme.candleGoldDim.withValues(alpha: 0.6),
+          ),
+          boxShadow: const [
+            BoxShadow(
+              color: MoLingTheme.breathHalo,
+              blurRadius: 32,
+              spreadRadius: 4,
             ),
-            decoration: BoxDecoration(
-              color: MoLingTheme.paperFace,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: MoLingTheme.candleGoldDim.withValues(alpha: 0.6),
-              ),
-              boxShadow: const [
-                BoxShadow(
-                  color: MoLingTheme.breathHalo,
-                  blurRadius: 32,
-                  spreadRadius: 4,
-                ),
-              ],
-            ),
-            child: const Text(
-              '抬笔静候片刻，墨灵会把你的字饮下，再写下回应。',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: MoLingTheme.paperText,
-                fontSize: 16,
-                height: 1.6,
-              ),
-            ),
+          ],
+        ),
+        child: const Text(
+          '抬笔静候片刻，墨灵会把你的字饮下，再写下回应。',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: MoLingTheme.paperText,
+            fontSize: 16,
+            height: 1.6,
           ),
         ),
-      );
+      ),
+    ),
+  );
 }

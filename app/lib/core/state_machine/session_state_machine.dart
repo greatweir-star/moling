@@ -9,7 +9,11 @@ import 'package:moling_app/core/models/session_state.dart';
 import 'package:moling_app/core/state_machine/ink_bounds.dart';
 
 const _idleDuration = Duration(milliseconds: 2800);
-const _drinkTimeout = Duration(milliseconds: 1500);
+// 饮墨仪式的兜底超时——UI 层的三幕回吸动画（唤醒/吸饮/归寂）正常应在
+// 此之前通过 DrinkStageDone 主动收尾；此值只是"UI 层没能按时收尾"时的
+// 安全网上限，留够三幕演完的余量（2026-07-20 视觉重设计，此前 1500ms
+// 短促到三幕根本来不及展开，见 paper_screen.dart 的 _drinkAnim 注释）。
+const _drinkTimeout = Duration(milliseconds: 2400);
 const _helpDuration = Duration(seconds: 45);
 const _lingerDuration = Duration(seconds: 8);
 const _memoryShownDuration = Duration(seconds: 120);
@@ -353,7 +357,7 @@ class RestorePageSnapshot extends Cmd {
 class SessionStateMachine {
   /// 创建状态机。
   SessionStateMachine()
-      : _controller = StreamController<SessionState>.broadcast();
+    : _controller = StreamController<SessionState>.broadcast();
 
   final StreamController<SessionState> _controller;
 
@@ -458,10 +462,8 @@ class SessionStateMachine {
         cmds.add(const EmitExcuse('timed out'));
 
       // replying
-      case (
-        SessionState.replying,
-        InkReceived(text: final t),
-      ) when !_stopAfterCurrent:
+      case (SessionState.replying, InkReceived(text: final t))
+          when !_stopAfterCurrent:
         _pendingSentences++;
         cmds.add(AppendReplySentence(t));
       case (SessionState.replying, InkReceived()):
